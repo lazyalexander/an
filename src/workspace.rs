@@ -1,5 +1,6 @@
 mod binding;
 pub(crate) mod inbox;
+pub(crate) mod mandate;
 mod policy;
 mod registry;
 mod session;
@@ -37,6 +38,11 @@ enum Command {
 }
 #[derive(Subcommand)]
 enum Workspace {
+    Mandate {
+        workspace: String,
+        #[arg(value_enum)]
+        action: mandate::Action,
+    },
     /// Move the primary task to another session of the same agent.
     Continue(session::Target),
     /// Transfer the primary task to a new controller (SHA-256 digest on stdin).
@@ -175,10 +181,24 @@ pub fn execute() -> Result<Value> {
         }
         _ => {}
     }
+    if let Command::Workspace {
+        action: Workspace::Mandate { workspace, action },
+    } = cli.command
+    {
+        let req = serde_json::from_reader(std::io::stdin().lock())?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = mandate::manage(&tx, &workspace, action, req)?;
+        tx.commit()?;
+        return Ok(result);
+    }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = match cli.command {
         Command::Workspace {
-            action: Workspace::Review { .. } | Workspace::Continue(_) | Workspace::Takeover(_),
+            action:
+                Workspace::Mandate { .. }
+                | Workspace::Review { .. }
+                | Workspace::Continue(_)
+                | Workspace::Takeover(_),
         } => unreachable!(),
         Command::Deliveries { task, after } => deliveries(&tx, &task, after)?,
         Command::Workspace {
