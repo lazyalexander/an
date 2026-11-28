@@ -110,3 +110,53 @@ pub(super) fn manage(db: &Connection, ws: &str, action: Action, req: Request) ->
     put(db, "mandate_head", &id, &head)?;
     Ok(head)
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuleRef {
+    id: String,
+    version: u64,
+}
+
+pub(crate) fn current(db: &Connection, task: &str, reference: &RuleRef) -> Result<Value> {
+    let head = get(db, "mandate_head", &reference.id)?;
+    let workspace = get(db, "task", task)?["workspace"].clone();
+    ensure!(
+        head["workspace"] == workspace
+            && head["active"] == true
+            && head["version"] == reference.version,
+        "Mandate changed or revoked"
+    );
+    let rule = get(
+        db,
+        "mandate_version",
+        &canonical(&json!([reference.id, reference.version])),
+    )?;
+    ensure!(
+        super::inbox::is_primary(db, task)?
+            && rule["terms"]["subject"] == permission::controller_identity(db, task)?,
+        "Mandate outside primary subject"
+    );
+    check_expiry(
+        rule["terms"]["expires_at"]
+            .as_i64()
+            .context("Invalid expiry")?,
+        now(db)?,
+    )?;
+    Ok(rule)
+}
+
+fn check_expiry(end: i64, at: i64) -> Result<()> {
+    ensure!(at < end, "Mandate expired");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn expiry_is_exclusive() {
+        assert!(super::check_expiry(100, 99).is_ok());
+        assert!(super::check_expiry(100, 100).is_err());
+        assert!(super::check_expiry(100, 101).is_err());
+    }
+}

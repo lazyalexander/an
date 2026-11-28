@@ -113,14 +113,70 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             return Ok(p);
         }
     }
+    let mut authority = None;
+    if let Some(reference) = args.get("mandate") {
+        let [Right::RejectWithReport {
+            artifact, report, ..
+        }] = rights.as_slice()
+        else {
+            anyhow::bail!("Mandate requires exactly one report-bound rejection");
+        };
+        ensure!(target == actor.task, "Mandate requires primary task");
+        let reference = serde_json::from_value(reference.clone())?;
+        let rule = crate::workspace::mandate::current(db, target, &reference)?;
+        ensure!(
+            rule["terms"]["artifact"] == artifact.0,
+            "Artifact outside mandate"
+        );
+        let standard: crate::provenance::BlockRef =
+            serde_json::from_value(rule["terms"]["standard"].clone())?;
+        actor.require(
+            db,
+            Right::Read {
+                artifact: standard.artifact.clone(),
+                version: standard.version,
+            },
+        )?;
+        let cited: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pv_edge WHERE artifact=? AND version=? AND block=?
+             AND source=? AND source_version=? AND source_block=? AND relation='based_on')",
+            rusqlite::params![
+                report.artifact.0,
+                report.version.0,
+                report.block,
+                standard.artifact.0,
+                standard.version.0,
+                standard.block
+            ],
+            |row| row.get(0),
+        )?;
+        ensure!(cited, "Report requires the mandated standard");
+        if let Some(request) = permission::gate(
+            db,
+            target,
+            "mandate_reject",
+            json!([reference, target]),
+            json!(rights),
+            args["request_id"].as_str(),
+            Some(json!(["mandate_reject", artifact, target])),
+        )? {
+            return Ok(request);
+        }
+        authority = Some((reference, rule));
+    }
     let id = uid();
     let secret = uid();
-    let record = json!({
+    let mut record = json!({
         "id":id, "issuer":actor.id, "task":actor.task, "target":target, "epoch":epoch,
         "target_scope":permission::delegation_scope(db,target)?,
         "source_scope":permission::delegation_scope(db,&actor.task)?,
         "rights":rights, "active":true
     });
+    if let Some((reference, rule)) = authority {
+        record["mandate"] = json!(reference);
+        record["mandate_owner"] = rule["owner"].clone();
+        record["mandate_standard"] = rule["terms"]["standard"].clone();
+    }
     put(db, "provenance_grant", &id, &record)?;
     put(db, "provenance_key", &hash(secret.as_bytes()), &json!(id))?;
     Ok(json!({"grant":id,"token":secret}))

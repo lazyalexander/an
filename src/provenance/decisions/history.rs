@@ -107,7 +107,13 @@ pub fn decide(tx: &Transaction, actor: &Actor, decision: Decision) -> Result<Val
         "seen":{"revision":seen,"cursor":decision.seen_cursor},
         "accepted":{"revision":graph["revision"],"cursor":event["cursor"]}});
     if let Some(grant) = &actor.grant {
-        receipt["delegated_by"] = get(tx, "provenance_grant", grant)?["issuer"].clone();
+        let grant = get(tx, "provenance_grant", grant)?;
+        receipt["delegated_by"] = grant["issuer"].clone();
+        if let Some(reference) = grant.get("mandate") {
+            receipt["mandate"] = reference.clone();
+            receipt["mandate_owner"] = grant["mandate_owner"].clone();
+            receipt["standard"] = grant["mandate_standard"].clone();
+        }
     }
     if let Some(previous) = &decision.corrects {
         super::correction::link(tx, actor, &decision, previous, &id)?;

@@ -82,6 +82,9 @@ pub(super) fn require_active_grant(db: &Connection, task: &str, record: &Value) 
             )? == record["source_scope"],
         "Inactive delegation"
     );
+    if let Some(reference) = record.get("mandate") {
+        crate::workspace::mandate::current(db, task, &serde_json::from_value(reference.clone())?)?;
+    }
     Ok(())
 }
 

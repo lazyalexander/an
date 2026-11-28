@@ -1,5 +1,5 @@
 use crate::store::{get, put, uid};
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -18,6 +18,12 @@ pub(super) fn apply(tx: &Connection, id: String, rules: Option<Value>) -> Result
             let (s, d) = (&row[1], &row[2]);
             let valid = match row[0].as_str() {
                 Some("input") => s.is_string() && images.contains(d),
+                Some("mandate_reject") => {
+                    s.is_string()
+                        && get(tx, "task", d.as_str().context("Expected primary task")?)?
+                            ["workspace"]
+                            == id
+                }
                 Some("inspect_block") => {
                     let target = d
                         .as_str()
