@@ -80,3 +80,17 @@
 控制器通过 `grant` 向同工作区的目标任务单独签发 `{"right":"inspect_snapshot","snapshot":"…"}`。启用工作区流向白名单时，需放行 `["inspect_block",块引用,目标任务ID]`，宿主针对具体快照和接收任务核准交接。受托方通过 MCP 的 `an_provenance` 调用 `read-execution`，参数为 `{"snapshot":"…"}`。重新读取时会核对原委托、来源和目标轮次与策略。
 
 首版覆盖一个节点、一个文本块。快照自带正文，原任务完成后仍可保留所选内容；容器原始文件沿用既有回收规则。验收用例向图追加节点并重试失败尝试，复读相同快照，检查旁支块、图历史、改写和撤权后的读取均被拒绝，再由持有单独授权的一方将引用原块的报告交回主收件箱。
+
+## 跨轮使用负责人的退回委托
+
+工作区创建时用 `--review-owner-digest` 登记负责人密钥的 SHA-256。当前主任务拥有待决定的产物，报告块用 `verifies` 指向具体决定版本的块，并用 `based_on` 指向固定的标准块。报告作者对结论负责。
+
+负责人运行 `an workspace mandate W issue`，从标准输入提交 JSON。以下为字段示例，密钥由负责人在本机提供。
+
+```json
+{"owner_key":"<secret>","terms":{"subject":"controller:<id>","artifact":"editorial-choice","standard":{"artifact":"editorial-standard","version":2,"block":"sources"},"expires_at":1900000000}}
+```
+
+`expires_at` 为 Unix 秒，到达该秒即失效。主体取当前主控制器的身份，接管后的主体见接管回执。命令返回规则 ID 和版本。`revise` 另带 ID、当前版本和完整新条款；`revoke` 带 ID 与当前版本；`show` 可指定历史版本，返回当时条款及当前状态。上述操作均使用标准输入中的负责人密钥。
+
+新 turn 的主任务控制器通过既有 `provenance grant` 签发一项 `reject_with_report`，额外传入 `"mandate":{"id":"…","version":1}`。指定本任务作为 target。启用流向白名单时须明确允许 `["mandate_reject","editorial-choice","<task>"]`。宿主策略要求确认时，按常规请求确认后重试。受托者用本轮 token 通过 MCP 提交 `decide`；动作回执记录规则版本、标准块、负责人身份摘要和当轮 grant。用 `sources` 读取决定后，负责人可按回执中的版本查看旧规则。

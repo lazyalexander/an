@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from execution_snapshot import check_snapshot
+from workspace_mandate import exercise as check_mandate
 from mcp_client import Mcp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +20,9 @@ def exercise(worker, primary):
     image = worker.call("register", "an-minutes-organize:provenance")
     role = ["--harness", "acceptance", "--session", "primary"]
     producer = ["--harness", "acceptance", "--session", "writer"]
-    workspace = worker.call("workspace", "create", "--spool", image, *role)["workspace"]
+    owner = secrets.token_hex(32)
+    workspace = worker.call("workspace", "create", "--spool", image, *role,
+                            "--review-owner-digest", hashlib.sha256(owner.encode()).hexdigest())["workspace"]
     worker.call("workspace", "bind", workspace, *producer)
     source = endpoint("schedule", "proposal")
     policy = worker.home / "routes.json"
@@ -265,6 +268,7 @@ print('Private review log')
     primary.env["AN_TURN"] = replacement
     primary.begin(next_task)
     assert primary.provenance("inbox")["items"] == items
+    check_mandate(primary, workspace, changed["to_agent"], replacement, owner, items)
 
 
 
@@ -278,4 +282,4 @@ if __name__ == "__main__":
         finally:
             for host in (worker, primary):
                 host.cleanup()
-    print("Verified offline hand-in, version-bound review, export denial, session continuation and primary takeover.")
+    print("Verified offline hand-in, version-bound review, export denial, session continuation, takeover and subject-bound workspace mandates.")
