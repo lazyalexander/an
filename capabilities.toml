@@ -1,7 +1,7 @@
 schema_version = 2
-baseline_commit = "a8a024e2e0274ffc04c80a0f4a704d947703f717"
-baseline_worktree = true
-latest_report = "docs/baselines/2026-11-30-unified-acceptance.md"
+baseline_commit = "bb60eee5efcff4f8eb56cae61db63b38a999c18b"
+baseline_worktree = false
+latest_report = "docs/baselines/2026-11-30-stage-six-v1.md"
 reviewed_on = "2026-11-30"
 # requires contains machine-readable prerequisites; see docs/acceptance.zh-CN.md.
 # scoped means implemented within the stated scope; it does not imply a current test pass.
@@ -149,7 +149,7 @@ design = "docs/material-permissions.zh-CN.md"
 [[capabilities]]
 id = "snapshot-audit"
 stage = 6
-status = "partial"
+status = "scoped"
 title = "实际提供清单与作者引用"
 scope = "受控查询区分响应准备与容器提供，集合绑定实际输入版本和执行主体；作者引用独立查询。"
 gap = "整次执行的代码、日志与自动材料收集延期；首版限显式选定文字集合。"
