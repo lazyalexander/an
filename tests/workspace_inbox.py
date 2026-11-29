@@ -36,6 +36,7 @@ def exercise(worker, primary):
                 ["preview", f"task-input:{FIXTURE.name}", "provenance"],
                 ["inspect_block", source, primary.task],
                 ["inspect_block", source, worker.task],
+                ["inspect_block", endpoint("inspection-report", "quotation"), primary.task],
                 ["submit_review", source, workspace],
                 ["submit_review", endpoint("inspection-report", "quotation"), workspace],
                 ["submit_review", endpoint("schedule", "proposal", 2), workspace],

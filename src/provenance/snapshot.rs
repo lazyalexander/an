@@ -1,4 +1,5 @@
-//! A frozen projection of one graph position and one selected text block.
+//! A frozen graph position with an explicitly selected, immutable material set.
+mod materials;
 use super::{
     access::{Actor, Right},
     domain::BlockRef,
@@ -17,7 +18,8 @@ use serde_json::{json, Value};
 struct Selection {
     cursor: u64,
     node: String,
-    source: BlockRef,
+    source: Option<BlockRef>,
+    sources: Option<Vec<BlockRef>>,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +34,7 @@ pub(super) fn create(db: &Connection, actor: &Actor, args: &Value) -> Result<Val
         cursor,
         node,
         source,
+        sources,
     } = serde_json::from_value(args.clone())?;
     let workspace = get(db, "task", &actor.task)?["workspace"].clone();
     ensure!(
@@ -55,23 +58,23 @@ pub(super) fn create(db: &Connection, actor: &Actor, args: &Value) -> Result<Val
         )
         .optional()?
         .context("Node unavailable at graph position")?;
-    let text: String = db
-        .query_row(
-            "SELECT b.text FROM pv_frozen_text b JOIN pv_version v USING(artifact,version)
-         WHERE v.task=? AND v.registered_cursor<=? AND artifact=? AND version=? AND block=?",
-            params![
-                actor.task,
-                cursor,
-                source.artifact.0,
-                source.version.0,
-                source.block
-            ],
-            |r| r.get(0),
-        )
-        .optional()?
-        .context("Block unavailable at graph position")?;
-    let view = json!({"workspace":workspace,"task":actor.task,"cursor":cursor,"revision":revision,
-        "node":node,"attempt":attempt,"status":status,"source":source,"text":text});
+    let legacy = source.is_some();
+    let selected = match (source, sources) {
+        (Some(source), None) => vec![source],
+        (None, Some(sources)) => sources,
+        _ => anyhow::bail!("Expected exactly one of source or sources"),
+    };
+    let (materials, edges) = materials::freeze(db, &actor.task, cursor, selected)?;
+    let mut view = json!({"workspace":workspace,"task":actor.task,"cursor":cursor,"revision":revision,
+        "node":node,"attempt":attempt,"status":status});
+    if legacy {
+        view["source"] = json!(materials[0].source);
+        view["text"] = json!(materials[0].text);
+    } else {
+        view["schema_version"] = json!(2);
+        view["materials"] = json!(materials);
+        view["edges"] = json!(edges);
+    }
     let id = hash(canonical(&view).as_bytes());
     if find(db, "execution_snapshot", &id)?.is_none() {
         put(db, "execution_snapshot", &id, &view)?;
@@ -88,8 +91,11 @@ pub(super) fn authorize(
     request: Option<&str>,
 ) -> Result<Option<Value>> {
     let view = get(db, "execution_snapshot", id)?;
-    let route = json!(["inspect_block", view["source"], target]);
-    permission::gate(
+    let routes: Vec<_> = materials::references(&view)?
+        .into_iter()
+        .map(|source| json!(["inspect_block", source, target]))
+        .collect();
+    permission::gate_flows(
         db,
         &actor.task,
         "inspect_block",
@@ -100,7 +106,7 @@ pub(super) fn authorize(
         },
         json!([view["node"], view["cursor"]]),
         request,
-        Some(route),
+        &routes,
     )
 }
 
@@ -113,7 +119,7 @@ pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value
         &args["snapshot"],
         "read",
         "text",
-        json!([view["source"]]),
+        json!(materials::references(&view)?),
     )?;
     Ok(view)
 }
@@ -129,11 +135,10 @@ pub(super) fn search(db: &Connection, actor: &Actor, args: &Value) -> Result<Val
     let Search { snapshot, query } = serde_json::from_value(args.clone())?;
     ensure!(!query.is_empty(), "Expected nonempty search text");
     let view = authorized_view(db, actor, snapshot)?;
-    let text = view["text"].as_str().context("Invalid snapshot text")?;
-    let hits: Vec<_> = text
-        .contains(&query)
-        .then_some(&view["source"])
+    let hits: Vec<_> = materials::read(&view)?
         .into_iter()
+        .filter(|material| material.text.contains(&query))
+        .map(|material| material.source)
         .collect();
     let result = json!({"blocks":hits});
     record_response(
@@ -156,10 +161,10 @@ pub(super) fn sources(db: &Connection, actor: &Actor, args: &Value) -> Result<Va
         &args["snapshot"],
         "sources",
         "references",
-        json!([view["source"]]),
+        json!(materials::references(&view)?),
     )?;
-    // A single-block projection contains the root and no frozen edges.
-    Ok(json!({"blocks":[view["source"]],"edges":[]}))
+    Ok(json!({"blocks":materials::references(&view)?,
+        "edges":view.get("edges").cloned().unwrap_or_else(|| json!([]))}))
 }
 
 fn authorized_view(db: &Connection, actor: &Actor, snapshot: String) -> Result<Value> {

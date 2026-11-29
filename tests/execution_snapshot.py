@@ -60,16 +60,15 @@ def check_snapshot(worker, primary, role, source, receipt_text):
             issued = record("provenance_grant", child["grant"])
             assert issued["snapshot_parent"] == parent["grant"]
             assert issued["issuer"] == "agent:" + parent["grant"]
-            reads = db.execute("SELECT body FROM objects WHERE kind='snapshot_read' AND json_extract(body,'$.grant')=?",
-                               (child["grant"],)).fetchall()
-            receipt, = [json.loads(row[0]) for row in reads]
-            assert receipt["schema_version"] == 2
-            assert receipt["status"] == "response_prepared"
-            assert receipt["operation"] == "read" and receipt["representation"] == "text"
-            assert receipt["returned_blocks"] == [source]
-            assert "provided_at" not in receipt
-            assert receipt["actor"] == "agent:" + child["grant"]
-            assert receipt["snapshot"] == ref["snapshot"] and receipt["task"] == worker.task
+        receipt, = [row for row in worker.provenance("audit-execution", **ref)["receipts"]
+                if row["grant"] == child["grant"]]
+        assert receipt["schema_version"] == 2
+        assert receipt["status"] == "response_prepared"
+        assert receipt["operation"] == "read" and receipt["representation"] == "text"
+        assert receipt["returned_blocks"] == [source]
+        assert "provided_at" not in receipt
+        assert receipt["actor"] == "agent:" + child["grant"]
+        assert receipt["snapshot"] == ref["snapshot"] and receipt["task"] == worker.task
         queries = [
             ("read-execution", ref),
             ("search-execution", {**ref, "query": "Friday"}),
@@ -86,22 +85,22 @@ def check_snapshot(worker, primary, role, source, receipt_text):
         assert before[0]["text"] == receipt_text
         assert before[1:] == [{"blocks": [source]}, {"blocks": []}, {"blocks": []},
                               {"blocks": [source], "edges": []}]
-        with sqlite3.connect(worker.env["AN_HOME"] + "/registry.sqlite3") as db:
-            rows = db.execute("SELECT body FROM objects WHERE kind='snapshot_read' AND json_extract(body,'$.grant')=?",
-                              (child["grant"],)).fetchall()
-            audit = [json.loads(row[0]) for row in rows]
-            searches = [row for row in audit if row["operation"] == "search"]
-            assert len(searches) == 3
-            assert sum(row["returned_blocks"] == [] for row in searches) == 2
-            assert all(row["representation"] == "references" for row in searches)
-            assert all("query" not in row and "text" not in row for row in audit)
-            sources = [row for row in audit if row["operation"] == "sources"]
-            assert len(sources) == 1 and sources[0]["returned_blocks"] == [source]
+        audit = [row for row in worker.provenance("audit-execution", **ref)["receipts"]
+                 if row["grant"] == child["grant"]]
+        searches = [row for row in audit if row["operation"] == "search"]
+        assert len(searches) == 3
+        assert sum(row["returned_blocks"] == [] for row in searches) == 2
+        assert all(row["representation"] == "references" for row in searches)
+        assert all("query" not in row and "text" not in row for row in audit)
+        sources = [row for row in audit if row["operation"] == "sources"]
+        assert len(sources) == 1 and sources[0]["returned_blocks"] == [source]
         worker.submit("snapshot-visibility", [delivery("new-review")], retry=["inspect"])
         assert worker.graph("state")["activity"]["inspect"]["id"] != attempt["id"]
         assert responses() == before
         worker.provenance("delegate-snapshot", token=child["token"], **ref, denied="delegation required")
         primary.provenance("revoke", grant=child["grant"], denied="Outside authority")
+        worker.provenance("audit-execution", token=child["token"], **ref, denied="Controller required")
+        primary.provenance("audit-execution", **ref, denied="outside authority")
         worker.provenance("revoke", grant=child["grant"])
         for action, payload in queries:
             try:
@@ -110,6 +109,7 @@ def check_snapshot(worker, primary, role, source, receipt_text):
                 assert "Inactive delegation" in str(error)
             else:
                 raise AssertionError(f"revoked child retained access to {action}")
+        assert worker.provenance("audit-execution", **ref)["receipts"]
         for credential in (sibling, parent):
             view = worker.provenance("read-execution", token=credential["token"], **ref)
             assert view["text"] == receipt_text
@@ -142,7 +142,56 @@ def check_snapshot(worker, primary, role, source, receipt_text):
         worker.provenance("commit", idempotency_key="inspection-report", versions=[
             version("inspection-report", [content("quotation", before["text"], source=before["source"])])
         ])
+        check_collection(worker, primary, source, receipt_text)
         worker.provenance("revoke", grant=reader["grant"])
         primary.provenance("read-execution", token=reader["token"], **ref, denied="Inactive delegation")
     finally:
         client.close()
+
+
+def check_collection(worker, primary, source, receipt_text):
+    # A collection freezes both authorized blocks and only their internal edge.
+    report = {"artifact": "inspection-report", "version": 1, "block": "quotation"}
+    position = worker.graph("state")
+    bundle_selection = dict(cursor=position["cursor"], node="inspect", sources=[source, report])
+    bundle = worker.provenance("freeze-execution", **bundle_selection)
+    assert worker.provenance("freeze-execution", **{**bundle_selection, "sources": [report, source]}) == bundle
+    worker.provenance("freeze-execution", **{**bundle_selection, "sources": []}, denied="nonempty")
+    worker.provenance("freeze-execution", **{**bundle_selection, "sources": [source, source]}, denied="Duplicate")
+    worker.provenance("freeze-execution", **bundle_selection, source=source, denied="exactly one")
+    restricted = worker.provenance("freeze-execution", **{**bundle_selection,
+        "sources": [source, {**source, "block": "internal"}]})
+    worker.provenance("grant", target=primary.task,
+        rights=[{"right": "inspect_snapshot", **restricted}], denied="Denied by workspace flow policy")
+    # The second block is allowed to the primary task, not to the producer.
+    worker.provenance("grant", target=worker.task,
+        rights=[{"right": "inspect_snapshot", **bundle}], denied="Denied by workspace flow policy")
+    bundle_reader = worker.provenance("grant", target=primary.task,
+        rights=[{"right": "inspect_snapshot", **bundle}])
+    def bundle_call(action, **extra):
+        return primary.provenance(action, token=bundle_reader["token"], **bundle, **extra)
+    frozen = bundle_call("read-execution")
+    expected = sorted([source, report], key=lambda block: block["artifact"])
+    assert [material["source"] for material in frozen["materials"]] == expected
+    assert all(material["text"] == receipt_text for material in frozen["materials"])
+    edge = {"consumer": report, "source": source, "relation": "quotes"}
+    assert bundle_call("sources-execution") == {"blocks": expected, "edges": [edge]}
+    assert bundle_call("search-execution", query="Friday") == {"blocks": expected}
+    assert bundle_call("search-execution", query="private-marker-8427") == {"blocks": []}
+    assert frozen["edges"] == [edge]
+    worker.submit("collection-later", [{"id": "collection-later", "kind": "delivery",
+        "inputs": {"doc": {"node": "write", "port": "proposal.md"}}, "outputs": []}])
+    assert bundle_call("read-execution") == frozen
+    receipts = worker.provenance("audit-execution", **bundle)["receipts"]
+    reads = [row for row in receipts if row["operation"] == "read"]
+    assert len(reads) == 2
+    assert all(row["returned_blocks"] == expected and row["grant"] == bundle_reader["grant"]
+               and row["actor"] == "agent:" + bundle_reader["grant"] for row in reads)
+    # The authored report cites one block; returning the whole collection is separate evidence.
+    worker.provenance("commit", idempotency_key="collection-review", versions=[
+        version("collection-review", [content("quotation", receipt_text, source=source)])])
+    review = {"artifact": "collection-review", "version": 1, "block": "quotation"}
+    references = worker.provenance("sources", **review)["edges"]
+    assert [item["source"] for item in references if item["consumer"] == review] == [source]
+    worker.provenance("revoke", grant=bundle_reader["grant"])
+    primary.provenance("read-execution", token=bundle_reader["token"], **bundle, denied="Inactive delegation")

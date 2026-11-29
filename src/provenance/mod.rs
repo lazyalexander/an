@@ -22,6 +22,7 @@ mod query;
 pub(crate) mod release;
 pub(crate) mod review;
 mod snapshot;
+mod snapshot_audit;
 mod versions;
 use crate::{
     instances,
@@ -96,6 +97,7 @@ fn dispatch(task: &str, action: &str, args: &Value, from_mcp: bool) -> Result<Va
     let actor = Actor::authenticate(&tx, task)?;
     let op = operation?;
     let result = match op {
+        Operation::AuditExecution => snapshot_audit::inspect(&tx, &actor, args)?,
         Operation::DelegateSnapshot => snapshot::delegate(&tx, &actor, args)?,
         Operation::FreezeExecution => snapshot::create(&tx, &actor, args)?,
         Operation::SearchExecution => snapshot::search(&tx, &actor, args)?,
