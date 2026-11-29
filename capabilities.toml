@@ -1,0 +1,255 @@
+schema_version = 1
+baseline_commit = "d0c95076ed268d4731f9ab90122037c77d9c31ef"
+reviewed_on = "2026-11-30"
+# scoped means implemented within the stated scope; it does not imply a current test pass.
+
+[[checks]]
+id = "rust"
+group = "quick"
+argv = ["cargo", "test", "--offline", "--quiet"]
+requires = ["Rust toolchain", "Python 3.11+"]
+helpers = []
+
+[[checks]]
+id = "provenance"
+group = "system"
+argv = ["python3", "tests/provenance_mcp.py"]
+requires = ["target/debug/an"]
+helpers = []
+
+[[checks]]
+id = "minutes"
+group = "system"
+argv = ["python3", "examples/minutes/provenance.py"]
+requires = ["target/debug/an", "Apple Container", "local minutes images"]
+helpers = []
+
+[[checks]]
+id = "recorded-decisions"
+group = "system"
+argv = ["python3", "tests/recorded_decisions.py"]
+requires = ["target/debug/an"]
+helpers = []
+
+[[checks]]
+id = "notifications"
+group = "system"
+argv = ["python3", "tests/decision_notifications.py"]
+requires = ["target/debug/an"]
+helpers = []
+
+[[checks]]
+id = "workspace"
+group = "system"
+argv = ["python3", "tests/workspace_inbox.py"]
+requires = ["target/debug/an", "Apple Container", "an-minutes-organize:provenance"]
+helpers = ["tests/execution_snapshot.py", "tests/workspace_mandate.py"]
+
+[[checks]]
+id = "reviews"
+group = "system"
+argv = ["python3", "tests/spool_follow_up.py"]
+requires = ["target/debug/an", "Apple Container", "an-minutes-organize:provenance", "an-minutes-format:confirmation"]
+helpers = ["tests/parallel_reviews.py", "tests/review_disclosure.py", "tests/single_review_approval.py"]
+
+[[checks]]
+id = "models"
+group = "system"
+argv = ["python3", "tests/model_node_smoke.py"]
+requires = ["target/debug/an", "counted backend"]
+helpers = []
+
+[[checks]]
+id = "projections-bench"
+group = "benchmark"
+argv = ["cargo", "test", "--release", "--offline", "provenance::benchmark", "--", "--ignored", "--nocapture"]
+requires = ["Rust toolchain"]
+helpers = []
+
+[[checks]]
+id = "inbox-bench"
+group = "benchmark"
+argv = ["python3", "tests/workspace_inbox_benchmark.py"]
+requires = ["Python 3"]
+helpers = []
+
+[[capabilities]]
+id = "artifact-lineage"
+stage = 1
+status = "scoped"
+title = "版本、块引用、来源与影响"
+scope = "登记固定版本，沿块查询来源与影响，保留旧版本。"
+gap = "完整执行材料集合仍待实现。"
+checks = ["rust", "provenance", "minutes"]
+design = "docs/artifact-flow.zh-CN.md"
+
+[[capabilities]]
+id = "artifact-revisions"
+stage = 2
+status = "scoped"
+title = "独立修订与稳定块身份"
+scope = "块拆分、合并、交接与保留版本的首版流程。"
+gap = "更广的文档类型由 spool 声明并验收。"
+checks = ["rust", "provenance", "minutes"]
+design = "docs/artifact-revisions.zh-CN.md"
+
+[[capabilities]]
+id = "decision-authority"
+stage = 3
+status = "scoped"
+title = "报告、决定、发布与通知"
+scope = "受托决定关联授权与报告版本；通知保留独立尝试。"
+gap = "接收方范围和工作区发布沿用现有条款。"
+checks = ["recorded-decisions", "notifications", "minutes"]
+design = "docs/decision-authority.zh-CN.md"
+
+[[capabilities]]
+id = "workspace-continuity"
+stage = 4
+status = "scoped"
+title = "主收件箱与会话接续"
+scope = "固定版本收件、任务关闭后读取、处置与主角色接管。"
+gap = "旧工作区补登记主角色仍待设计。"
+checks = ["workspace"]
+design = "docs/workspace-lifecycle.zh-CN.md"
+
+[[capabilities]]
+id = "spool-review"
+stage = 5
+status = "scoped"
+title = "隔离审阅与同任务补证"
+scope = "固定 spool、只读工作版本、并行输出隔离与 worker 丢失恢复。"
+gap = "可编辑工作副本和跨任务补证仍属后续范围。"
+checks = ["rust", "reviews"]
+design = "docs/spool-execution.zh-CN.md"
+
+[[capabilities]]
+id = "review-authority"
+stage = 6
+status = "scoped"
+title = "一次批准与定向交回"
+scope = "一次执行与一次交回，来源限制沿派生产物传递，导出绑定目的地。"
+gap = "通用多级再委托仍待设计。"
+checks = ["reviews"]
+design = "docs/material-permissions.zh-CN.md"
+
+[[capabilities]]
+id = "snapshot-delegation"
+stage = 6
+status = "scoped"
+title = "冻结单块再委托与查询"
+scope = "同任务一层只读子凭据；独立撤权；读取、搜索、来源使用冻结范围。"
+gap = "来源返回单块与空边；完整快照尚缺实现。"
+checks = ["workspace"]
+design = "docs/material-permissions.zh-CN.md"
+
+[[capabilities]]
+id = "snapshot-audit"
+stage = 6
+status = "partial"
+title = "实际提供清单与作者引用"
+scope = "已有单块读取记录、run 提供记录和报告块引用。"
+gap = "需区分正文返回、搜索及来源查询；补受控审计入口；实现完整快照交接与只引用一段的验收。"
+checks = ["workspace", "reviews"]
+design = "docs/material-permissions.zh-CN.md"
+
+[[capabilities]]
+id = "harness-recovery"
+stage = 7
+status = "partial"
+title = "MCP 接入与综合接续"
+scope = "任务级 MCP、图提交重放与工作区收件已有基础。"
+gap = "设计七的两次退出、换进程接续等场景需要统一端到端验收。"
+checks = ["provenance", "workspace"]
+design = "docs/agent-access.zh-CN.md"
+
+[[capabilities]]
+id = "natural-interaction"
+stage = 8
+status = "partial"
+title = "指令对象与交接状态"
+scope = "已有指令、时间线及模型节点。"
+gap = "需固定选区、接收方与事件游标，并接通可引用解释的无头流程。"
+checks = ["models"]
+design = "docs/natural-interaction.zh-CN.md"
+
+[[capabilities]]
+id = "runtime-reliability"
+stage = 0
+status = "scoped"
+title = "容器资源与故障恢复"
+scope = "容量、OOM、混合负载与本机重启已有历史验收记录。"
+gap = "在相关变更后复验；整机恢复需要操作员安排。"
+checks = ["rust", "runtime-pressure", "runtime-worker-loss", "runtime-guest-loss", "runtime-oom", "runtime-soak", "runtime-reboot"]
+design = "docs/container-engine.zh-CN.md"
+
+[[capabilities]]
+id = "performance"
+stage = 0
+status = "partial"
+title = "性能基线"
+scope = "已有来源、影响、历史和收件箱查询 benchmark。"
+gap = "需补真实 CLI/MCP、磁盘数据库、调度耗时及机器可读基线。"
+checks = ["projections-bench", "inbox-bench"]
+design = "docs/architecture.md"
+
+[[evidence]]
+check = "rust"
+commit = "d0c95076ed268d4731f9ab90122037c77d9c31ef"
+result = "passed"
+origin = "previous session verification"
+detail = "82 passed, 1 ignored; includes architecture checks."
+
+[[evidence]]
+check = "workspace"
+commit = "d0c95076ed268d4731f9ab90122037c77d9c31ef"
+result = "passed"
+origin = "pre-commit acceptance of the implementation subsequently committed as d0c9507"
+detail = "Apple Container and headless MCP; receipt attribution, frozen queries and live revocation."
+
+[[checks]]
+id = "runtime-pressure"
+group = "reliability"
+argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "pressure"]
+requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+parameters = ["image"]
+helpers = ["tests/fixtures/guest_memory_pressure.py"]
+
+[[checks]]
+id = "runtime-worker-loss"
+group = "reliability"
+argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "worker-loss"]
+requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+parameters = ["image"]
+helpers = ["tests/fixtures/guest_memory_pressure.py"]
+
+[[checks]]
+id = "runtime-guest-loss"
+group = "reliability"
+argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "guest-loss"]
+requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+parameters = ["image"]
+helpers = ["tests/fixtures/guest_memory_pressure.py"]
+
+[[checks]]
+id = "runtime-oom"
+group = "reliability"
+argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "oom"]
+requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+parameters = ["image"]
+helpers = ["tests/fixtures/guest_memory_pressure.py"]
+
+[[checks]]
+id = "runtime-soak"
+group = "reliability"
+argv = ["python3", "tests/apple_mixed_soak.py", "{image}", "--seconds", "7200"]
+requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+parameters = ["image"]
+helpers = ["tests/apple_reliability.py"]
+
+[[checks]]
+id = "runtime-reboot"
+group = "manual"
+procedure = "docs/container-engine.zh-CN.md"
+requires = ["operator-confirmed host interruption", "persistent case directory", "Apple Container"]
+helpers = ["tests/apple_reboot_acceptance.py"]
