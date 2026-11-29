@@ -76,12 +76,12 @@ An 通过可信控制器、受限调用凭据或宿主绑定的执行尝试确�
 | 第六项设计验收 | 进展与边界 |
 | --- | --- |
 | 一次批准读取和定向交回 | 同任务只读补证可选一次批准。相同默认询问策略下，实测逐项 3 次、预批准 1 次。 |
-| 受限再委托 | 同任务冻结块快照支持一层只读再委托。控制器签发单项 inspect_snapshot 时显式设置 `delegate_snapshot: true`，主 agent 通过 MCP 的 `delegate-snapshot` 提交 snapshot ID。子凭据继承任务与轮次，父授权撤销即失效。读取回执关联子授权、执行者及快照。 |
-| 引用可见性与历史快照 | 单块快照的 read-execution、search-execution（非空 query，区分大小写的字面匹配）和 sources-execution 共用读取授权与回执。来源结果包含冻结块；当前单块投影没有冻结的引用边。无头 MCP 用例核对私有转写引用、追加节点与重试后的结果，以及在线撤权。 |
+| 受限再委托 | 同任务冻结文字集合支持一层只读再委托。控制器签发单项 inspect_snapshot 时显式设置 `delegate_snapshot: true`，主 agent 通过 MCP 的 `delegate-snapshot` 提交 snapshot ID。子凭据继承任务与轮次，父授权撤销即失效。读取回执关联子授权、执行者及快照。 |
+| 引用可见性与历史快照 | 冻结快照的 read-execution、search-execution（非空 query，区分大小写的字面匹配）和 sources-execution 共用读取授权与回执。来源结果包含冻结块和集合内部引用边；旧单块响应保持兼容。无头 MCP 用例核对私有转写引用、追加节点与重试后的结果，以及在线撤权。 |
 | 扩大读取后改名交回或导出 | 同任务只读补证用例覆盖公开纪要块与私有转写块、普通 run 复制改名报告、混合交付以及分别确认的收件和导出。两个导出目录均有普通放行规则，同一批准只适用于指定目录。 |
 | 报告和业务决定 | 同一份报告交回凭据可以完成收件，尝试确认待决事项时被拒绝；业务决定保留待决状态。 |
 | 三个撤权时点 | 排队、提供后和收件后已通过单槽实机验收。 |
-| 完整快照与作者引用 | 已记录按块提供与作者引用；整份快照只引用一段的专门用例待做。 |
+| 完整快照与作者引用 | 本轮验收七段纪要与一块标准的完整选定集合，报告只引用第七段；整次执行的代码和日志不在首版范围。 |
 
 ## 一次批准的使用范围
 
@@ -98,3 +98,16 @@ An 通过可信控制器、受限调用凭据或宿主绑定的执行尝试确�
 实机对照入口为 `python3 tests/spool_follow_up.py`。统计从请求审阅到完成收件期间实际处理的 permission 决定。额外来源或其他目的地仍通过各自的流向检查；导出沿用冻结版本和规范化目录的独立批准。旧条款继续走逐项模式。
 
 快照审计的新记录使用 schema_version 2，区分 read、search 与 sources，并记录实际返回的块和 text 或 references 形式。搜索未命中时返回块列表为空，记录状态 response_prepared 表示宿主已准备响应。客户端接收与实际阅读保持未知。旧记录原样保留，缺少的操作和返回范围保持未知。
+
+
+## 首版接口与回执语义
+
+- `freeze-execution` 保留 `cursor`、`node`，使用旧 `source` 或非空 `sources`，二者只能选一。新集合拒绝重复块、其他任务的块和截止游标之后的版本。排序后存储，换序不改变快照 ID；新响应 schema_version 2 包含 materials（source、text）和集合内部 edges。旧单块响应和 ID 不变。
+- `inspect_snapshot` 对集合中的每个块检查 inspect_block 流向。read-execution、search-execution、sources-execution 仅使用冻结内容。子授权仍限同任务一层，可独立撤销；父授权撤销会使子授权失效。
+- `provide_review` 可选 snapshot，必须属于本任务，且 review_blocks 的块集合恰好覆盖其材料。继续核对原始输入绑定及 block_input 流向；每端口按所选顺序投影为 1.txt、2.txt 等只读文件。图定位元数据及引用边不因本字段而额外挂载进容器。
+- 控制器 CLI 的 `audit-execution` 接收 snapshot ID，返回 receipts（响应准备记录）与 provisions（容器提供记录）。只允许快照所属任务的当前控制器；委派凭据与其他任务控制器被拒绝。所属控制器也能查到该快照历史上的跨任务响应记录，撤销旧授权不抹掉历史。
+- provisions 记录 snapshot、task、grant、subject（instance、attempt、spool）、status、inputs（各端口 revision 与 blocks）、provided_at 和 approval。这里只证明已向该执行提供材料，不推断逐文件阅读；报告 sources 单独记录作者引用。
+
+提供意图与一次执行授权先提交，状态为 unknown。只读输入准备成功后，provided 回执与交接事件在同一事务提交；确认失败时保留先前 unknown 和已绑定的执行尝试，替换尝试不能复用一次批准。磁盘数据库故障测试在确认写入时注入失败并重新打开库，核对没有伪造的时间或成功事件。
+
+实现边界为材料冻结、授权校验、审计投影三层；worker 只记录提供事实，签发和撤权沿用 GrantRecord。首版系统用例由 reviews 入口调用 tests/stage_six_materials.py；不直接查数据库来证明提供清单和报告来源。核心事务恢复测试可直接检查数据库。

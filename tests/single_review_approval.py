@@ -44,6 +44,14 @@ def compare_approvals(host, workspace, template, ref, text, policy, routes):
             right["preapprove"] = dict(
                 spool=node["spool"], argv=node["argv"], port="report.txt", source=source
             )
+        snapshot = None
+        if combined:
+            selected = [block for blocks in node["review_blocks"].values() for block in blocks]
+            snapshot = host.provenance("freeze-execution", cursor=host.graph("state")["cursor"],
+                                       node=template["id"], sources=selected)
+            right["snapshot"] = snapshot["snapshot"]
+            host.provenance("grant", target=host.task, rights=[{**right,
+                "review_blocks": {"minutes": [ref]}}], denied="differ from snapshot")
         with patch.object(host, "approve", wraps=host.approve) as approvals:
             node["review_grant"] = host.provenance(
                 "grant", target=host.task, rights=[right]
@@ -68,6 +76,17 @@ def compare_approvals(host, workspace, template, ref, text, policy, routes):
             host.submit(name, [node])
             state = host.wait(name)
             register_report(host, name, state, ref, text)
+            if snapshot:
+                provision, = host.provenance("audit-execution", **snapshot)["provisions"]
+                assert provision["status"] == "provided"
+                assert provision["grant"] == node["review_grant"]
+                assert provision["subject"] == {"instance": state["instance"],
+                    "attempt": state["id"], "spool": node["spool"]}
+                assert provision["inputs"]["minutes"]["blocks"] == selected
+                assert isinstance(provision["provided_at"], (int, float))
+                edges = host.provenance("sources", **source)["edges"]
+                assert [edge["source"] for edge in edges if edge["consumer"] == source] == [ref]
+
             token = host.provenance(
                 "grant",
                 target=host.task,

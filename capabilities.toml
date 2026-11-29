@@ -53,7 +53,7 @@ id = "reviews"
 group = "system"
 argv = ["python3", "tests/spool_follow_up.py"]
 requires = ["an", "python3", "container", "image:an-minutes-organize:provenance", "image:an-minutes-format:confirmation"]
-helpers = ["tests/parallel_reviews.py", "tests/review_disclosure.py", "tests/single_review_approval.py"]
+helpers = ["tests/parallel_reviews.py", "tests/review_disclosure.py", "tests/single_review_approval.py", "tests/stage_six_materials.py"]
 
 [[checks]]
 id = "models"
@@ -140,9 +140,9 @@ design = "docs/material-permissions.zh-CN.md"
 id = "snapshot-delegation"
 stage = 6
 status = "scoped"
-title = "冻结单块再委托与查询"
-scope = "同任务一层只读子凭据；独立撤权；读取、搜索、来源使用冻结范围。"
-gap = "来源返回单块与空边；完整快照尚缺实现。"
+title = "冻结文字集合再委托与查询"
+scope = "同任务一层只读子凭据与独立撤权；显式文字集合、内部引用冻结，旧单块兼容。"
+gap = "整次执行的输入、输出、代码和日志自动收集不在首版范围。"
 checks = ["workspace"]
 design = "docs/material-permissions.zh-CN.md"
 
@@ -151,8 +151,8 @@ id = "snapshot-audit"
 stage = 6
 status = "partial"
 title = "实际提供清单与作者引用"
-scope = "已有单块读取记录、run 提供记录和报告块引用。"
-gap = "新审计已区分正文、引用和空结果；受控审计入口、完整快照交接与只引用一段的验收仍待实现。"
+scope = "受控查询区分响应准备与容器提供，集合绑定实际输入版本和执行主体；作者引用独立查询。"
+gap = "整次执行的代码、日志与自动材料收集延期；首版限显式选定文字集合。"
 checks = ["workspace", "reviews"]
 design = "docs/material-permissions.zh-CN.md"
 
