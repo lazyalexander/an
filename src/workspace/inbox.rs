@@ -65,6 +65,8 @@ struct Receipt<'a> {
     task: &'a str,
     registration_cursor: u64,
     attempt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow_up: Option<String>,
     sender: &'a str,
     grant: &'a str,
     recipient: &'static str,
@@ -84,7 +86,7 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
         },
     )?;
     let ws = workspace(db, &actor.task)?;
-    let (cursor, attempt) = crate::provenance::block_registration(db, &actor.task, source)?
+    let registration = crate::provenance::block_registration(db, &actor.task, source)?
         .context("Review block unavailable in source task")?;
     let id = uid();
     let receipt = Receipt {
@@ -92,8 +94,9 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
         workspace: &ws,
         source,
         task: &actor.task,
-        registration_cursor: cursor,
-        attempt,
+        registration_cursor: registration.cursor,
+        attempt: registration.attempt,
+        follow_up: registration.follow_up,
         sender: &actor.id,
         grant,
         recipient: "primary",

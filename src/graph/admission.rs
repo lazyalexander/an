@@ -33,6 +33,7 @@ pub(super) fn append_nodes(
         );
     }
     for node in additions {
+        crate::workspace::follow_up::check(db, task, node, None)?;
         if node.get("await_decision").is_some() {
             ensure!(
                 driver.is_none(),

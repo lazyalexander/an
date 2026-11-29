@@ -246,6 +246,7 @@ fn step(
         state["requests"] = json!({});
         state["authority"] = stamp.clone();
     }
+    crate::workspace::follow_up::check(db, task, node, Some(bound))?;
     state["bindings"] = bound.clone();
     if matches!(node["kind"].as_str(), Some("run" | "expand")) {
         return run::schedule(db, task, graph, node, bound, state, lock);

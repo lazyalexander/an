@@ -32,20 +32,39 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
+pub(crate) struct BlockRegistration {
+    pub cursor: u64,
+    pub attempt: Option<String>,
+    pub follow_up: Option<String>,
+}
+
 pub(crate) fn block_registration(
     db: &Connection,
     task: &str,
     source: &BlockRef,
-) -> Result<Option<(u64, Option<String>)>> {
+) -> Result<Option<BlockRegistration>> {
     Ok(db
         .query_row(
-            "SELECT registered_cursor,json_extract(material,'$.attempt')
+            "SELECT registered_cursor,json_extract(material,'$.attempt'),json_extract(material,'$.follow_up')
         FROM pv_block JOIN pv_version USING(artifact,version)
         WHERE artifact=? AND version=? AND block=? AND task=?",
             params![source.artifact.0, source.version.0, source.block, task],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok(BlockRegistration {cursor:row.get(0)?,attempt:row.get(1)?,follow_up:row.get(2)?}),
         )
         .optional()?)
+}
+
+pub(crate) fn registered_material(db: &Connection, task: &str, source: &BlockRef) -> Result<Value> {
+    let material: String = db
+        .query_row(
+            "SELECT material FROM pv_block JOIN pv_version USING(artifact,version)
+        WHERE artifact=? AND version=? AND block=? AND task=? AND material IS NOT NULL",
+            params![source.artifact.0, source.version.0, source.block, task],
+            |row| row.get(0),
+        )
+        .optional()?
+        .context("Expected run-backed review block")?;
+    Ok(serde_json::from_str(&material)?)
 }
 
 pub fn authenticate(db: &Connection, task: &str) -> Result<()> {

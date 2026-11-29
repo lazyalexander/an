@@ -1,4 +1,5 @@
 mod binding;
+pub(crate) mod follow_up;
 pub(crate) mod inbox;
 pub(crate) mod mandate;
 mod policy;

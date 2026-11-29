@@ -45,11 +45,12 @@ fn resolve(db: &Connection, task: &str, material: &Material) -> Result<(Value, S
                 })
                 .context("Output outside completed attempt")?;
             let binding = &state["outputs"][port];
-            Ok((
-                json!({"revision":binding["revision"],"node":node,"attempt":attempt,"port":port,
-                "bindings":state["bindings"],"execution":state["evidence"]}),
-                graph::binding_origin(binding),
-            ))
+            let mut material = json!({"revision":binding["revision"],"node":node,"attempt":attempt,"port":port,
+                "bindings":state["bindings"],"execution":state["evidence"]});
+            if let Some(receipt) = graph["nodes"][node].get("follow_up") {
+                material["follow_up"] = receipt.clone();
+            }
+            Ok((material, graph::binding_origin(binding)))
         }
     }
 }
