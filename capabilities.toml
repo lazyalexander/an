@@ -56,6 +56,13 @@ requires = ["an", "python3", "container", "image:an-minutes-organize:provenance"
 helpers = ["tests/parallel_reviews.py", "tests/review_disclosure.py", "tests/single_review_approval.py", "tests/stage_six_materials.py"]
 
 [[checks]]
+id = "harness-recovery"
+group = "system"
+argv = ["python3", "tests/harness_recovery.py"]
+requires = ["an", "python3", "container", "image:an-minutes-organize:provenance", "image:an-minutes-format:confirmation"]
+helpers = ["tests/harness_agent.py", "tests/harness_downstream.py", "tests/harness_peer.py"]
+
+[[checks]]
 id = "models"
 group = "system"
 argv = ["python3", "tests/model_node_smoke.py"]

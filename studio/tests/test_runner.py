@@ -306,3 +306,44 @@ time.sleep(10)
         assert (directory / "child-stopped").exists()
     finally:
         runner.close()
+
+
+def test_new_process_replays_message_after_response_is_discarded(task):
+    """A transport observes a committed reply that its caller never receives."""
+    runner = make_runner(task)
+    directory = task / "reconnect"
+    directory.mkdir()
+    server = runner.mcp["t"]["an"]
+    request = {"text": "durable reply", "purpose": "progress",
+               "idempotency_key": "lost-message"}
+    # The transport subprocess owns MCP; its stdout is the caller-facing
+    # channel. First invocation discards the result after recording commitment.
+    transport = """
+import json, os, sys
+from pathlib import Path
+from mcp_client import Mcp
+server, request, directory, discard = json.load(sys.stdin)
+client = Mcp(server)
+try:
+    receipt = client.tool('an_graph_say', request)
+    Path(directory, 'observed-' + str(os.getpid())).write_text(json.dumps(receipt))
+    if not discard:
+        print(json.dumps(receipt), flush=True)
+finally:
+    client.close()
+"""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("AN_TURN", "AN_AGENT_TOKEN", "AN_PROVENANCE_TOKEN")}
+    env["PYTHONPATH"] = str(ROOT / "tests")
+    def invoke(discard):
+        return subprocess.run([sys.executable, "-c", transport],
+            input=json.dumps([server, request, str(directory), discard]),
+            text=True, capture_output=True, env=env, timeout=20, check=True)
+    first = invoke(True)
+    assert first.stdout == ""
+    observed, = directory.glob("observed-*")
+    expected = json.loads(observed.read_text())
+    second = invoke(False)
+    assert json.loads(second.stdout) == expected
+    assert len(list(directory.glob("observed-*"))) == 2
+    assert messages() == ["durable reply"]
