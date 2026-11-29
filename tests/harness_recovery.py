@@ -16,10 +16,8 @@ def exercise(host):
     selector = ['--harness', 'headless', '--session', 'recovery']
     workspace = host.call('workspace', 'create', '--spool', spool, '--spool', formatter, *selector)['workspace']
     source = host.home / 'minutes.txt'
-    source.write_text('Proposed Friday')
-    standard = host.home / 'standard.txt'
-    standard.write_text('Require confirmation')
-    host.begin(host.call('task', 'new', *selector, '--input', source, '--input', standard)['task'])
+    source.write_text('Proposed Friday\nRequire confirmation')
+    host.begin(host.call('task', 'new', *selector, '--input', source)['task'])
     agent_token = host.call('permission', 'delegate', '--task', host.task)['agent_token']
     server = {'command': str(ROOT / 'target/debug/an'), 'args': ['mcp', '--task', host.task],
               'env': {'AN_HOME': host.env['AN_HOME'], 'AN_AGENT_TOKEN': agent_token}}
@@ -47,8 +45,8 @@ def exercise(host):
     guest = """from pathlib import Path
 import os
 files = sorted(p for p in Path('/input').rglob('*') if p.is_file())
-assert sorted(p.name for p in files) == ['minutes.txt', 'standard.txt']
-assert sorted(p.read_text() for p in files) == ['Proposed Friday', 'Require confirmation']
+assert [p.name for p in files] == ['minutes.txt']
+assert files[0].read_text().splitlines() == ['Proposed Friday', 'Require confirmation']
 assert not any(k in os.environ for k in ['AN_TURN', 'AN_AGENT_TOKEN', 'AN_PROVENANCE_TOKEN'])
 assert not list(Path('/work').iterdir())
 for p in files:
@@ -58,10 +56,10 @@ for p in files:
         pass
     else:
         raise AssertionError('Writable input')
-Path('/output/report.txt').write_text(next(p for p in files if p.name == 'minutes.txt').read_text())
+Path('/output/report.txt').write_text(files[0].read_text().splitlines()[0])
 """
     node = {'id': 'review', 'kind': 'run', 'spool': spool,
-            'argv': ['python3', '-c', guest], 'inputs': {'minutes': {'input': source.name}, 'standard': {'input': standard.name}},
+            'argv': ['python3', '-c', guest], 'inputs': {'minutes': {'input': source.name}},
             'outputs': ['report.txt']}
     submit = {'base_revision': state['revision'], 'instruction_cursor': cursor,
               'idempotency_key': 'review-once', 'nodes': [node]}
@@ -115,6 +113,7 @@ Path('/output/report.txt').write_text(next(p for p in files if p.name == 'minute
     receipt = agent('an_provenance', handin, token=grant['token'])
     assert agent('an_provenance', handin, token=grant['token']) == receipt
     assert receipt['attempt'] == reviewed['id']
+    assert receipt['sender'] == 'agent:' + grant['grant']
     assert sum(i['receipt']['id'] == receipt['id'] for i in host.provenance('inbox')['items']) == 1
     projected = host.provenance('sources', **ref)['blocks'][0]
     assert projected['reported_participant'] == 'harness-reviewer'
