@@ -6,6 +6,8 @@ use serde::Deserialize;
 pub(super) enum Operation {
     DelegateSnapshot,
     ReadExecution,
+    SearchExecution,
+    SourcesExecution,
     FreezeExecution,
     Inbox,
     SubmitReview,
@@ -44,7 +46,7 @@ impl Operation {
             FreezeExecution | HandoffBlock | NotifyCorrection | Grant | Revoke | AdmitMaterial
             | Freeze | ReopenEvidence => false,
             DelegateSnapshot | Commit | Decide => delegated,
-            ReadExecution | Inbox | ReviewInbox | SubmitReview | Corrections | Notifications
+            ReadExecution | SearchExecution | SourcesExecution | Inbox | ReviewInbox | SubmitReview | Corrections | Notifications
             | TakeNotification | AckNotification | Release | RequestReview | ReadReview
             | Sources | Impact | ReadEvidence | History => true,
         };
@@ -62,7 +64,7 @@ mod tests {
         for (names, ordinary, scoped) in [
             ("freeze-execution handoff-block notify-correction grant revoke admit-material freeze reopen-evidence", false, false),
             ("delegate-snapshot commit decide", false, true),
-            ("read-execution inbox review-inbox submit-review corrections notifications take-notification ack-notification release request-review read-review sources impact read-evidence history", true, true),
+            ("read-execution search-execution sources-execution inbox review-inbox submit-review corrections notifications take-notification ack-notification release request-review read-review sources impact read-evidence history", true, true),
         ] {
             for name in names.split_whitespace() {
                 let operation = Operation::parse(name).unwrap();

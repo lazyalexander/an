@@ -106,6 +106,36 @@ pub(super) fn authorize(
 
 pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     let Lookup { snapshot } = serde_json::from_value(args.clone())?;
+    authorized_view(db, actor, snapshot)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    snapshot: String,
+    query: String,
+}
+
+pub(super) fn search(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
+    let Search { snapshot, query } = serde_json::from_value(args.clone())?;
+    ensure!(!query.is_empty(), "Expected nonempty search text");
+    let view = authorized_view(db, actor, snapshot)?;
+    let text = view["text"].as_str().context("Invalid snapshot text")?;
+    let hits: Vec<_> = text
+        .contains(&query)
+        .then_some(&view["source"])
+        .into_iter()
+        .collect();
+    Ok(json!({"blocks":hits}))
+}
+
+pub(super) fn sources(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
+    let view = read(db, actor, args)?;
+    // A single-block projection contains the root and no frozen edges.
+    Ok(json!({"blocks":[view["source"]],"edges":[]}))
+}
+
+fn authorized_view(db: &Connection, actor: &Actor, snapshot: String) -> Result<Value> {
     actor.require(
         db,
         Right::InspectSnapshot {

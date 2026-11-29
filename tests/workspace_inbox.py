@@ -33,6 +33,7 @@ def exercise(worker, primary):
             [
                 ["input", "minutes.json", image],
                 ["preview", image, "provenance"],
+                ["preview", f"task-input:{FIXTURE.name}", "provenance"],
                 ["inspect_block", source, primary.task],
                 ["inspect_block", source, worker.task],
                 ["submit_review", source, workspace],
@@ -96,19 +97,27 @@ print('Private review log')
     material = output("write", run, "proposal.md")
     worker.provenance("admit-material", material=material)
     data = (text + "\n" + private).encode()
+    recording = endpoint("private-recording", "transcript")
+    original = {"kind": "input", "name": FIXTURE.name}
+    worker.provenance("admit-material", material=original)
+    transcript = content("transcript", "private-marker-8427", FIXTURE.read_bytes())
+    worker.provenance("commit", idempotency_key="recording", versions=[
+        version("private-recording", [transcript], file=FIXTURE.name, material=original)
+    ])
     worker.provenance(
         "commit",
         idempotency_key="register",
         versions=[
             version(
                 "schedule",
-                [content("proposal", text, data), content("internal", private, data)],
+                [content("proposal", text, data, source=recording, relation="based_on"), content("internal", private, data)],
                 file="proposal.md",
                 material=material,
             )
         ],
     )
 
+    assert any(edge["source"] == recording for edge in worker.provenance("sources", **source)["edges"])
     check_snapshot(worker, primary, role, source, text)
 
     def send_right(block):

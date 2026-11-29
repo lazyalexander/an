@@ -65,15 +65,35 @@ def check_snapshot(worker, primary, role, source, receipt_text):
             receipt, = [json.loads(row[0]) for row in reads]
             assert receipt["actor"] == "agent:" + child["grant"]
             assert receipt["snapshot"] == ref["snapshot"] and receipt["task"] == worker.task
+        queries = [
+            ("read-execution", ref),
+            ("search-execution", {**ref, "query": "Friday"}),
+            ("search-execution", {**ref, "query": "private-marker-8427"}),
+            ("search-execution", {**ref, "query": "absent marker"}),
+            ("sources-execution", ref),
+        ]
+
+        def responses():
+            return [delegate.tool("an_provenance", {"action": action, "payload": payload})
+                    for action, payload in queries]
+
+        before = responses()
+        assert before[0]["text"] == receipt_text
+        assert before[1:] == [{"blocks": [source]}, {"blocks": []}, {"blocks": []},
+                              {"blocks": [source], "edges": []}]
+        worker.submit("snapshot-visibility", [delivery("new-review")], retry=["inspect"])
+        assert worker.graph("state")["activity"]["inspect"]["id"] != attempt["id"]
+        assert responses() == before
         worker.provenance("delegate-snapshot", token=child["token"], **ref, denied="delegation required")
         primary.provenance("revoke", grant=child["grant"], denied="Outside authority")
         worker.provenance("revoke", grant=child["grant"])
-        try:
-            delegate.tool("an_provenance", request)
-        except RuntimeError as error:
-            assert "Inactive delegation" in str(error)
-        else:
-            raise AssertionError("revoked child retained access")
+        for action, payload in queries:
+            try:
+                delegate.tool("an_provenance", {"action": action, "payload": payload})
+            except RuntimeError as error:
+                assert "Inactive delegation" in str(error)
+            else:
+                raise AssertionError(f"revoked child retained access to {action}")
         for credential in (sibling, parent):
             view = worker.provenance("read-execution", token=credential["token"], **ref)
             assert view["text"] == receipt_text

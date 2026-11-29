@@ -98,6 +98,8 @@ fn dispatch(task: &str, action: &str, args: &Value, from_mcp: bool) -> Result<Va
     let result = match op {
         Operation::DelegateSnapshot => snapshot::delegate(&tx, &actor, args)?,
         Operation::FreezeExecution => snapshot::create(&tx, &actor, args)?,
+        Operation::SearchExecution => snapshot::search(&tx, &actor, args)?,
+        Operation::SourcesExecution => snapshot::sources(&tx, &actor, args)?,
         Operation::ReadExecution => snapshot::read(&tx, &actor, args)?,
         Operation::Inbox => inbox::list(&tx, &actor)?,
         Operation::ReviewInbox => {
