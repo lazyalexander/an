@@ -256,7 +256,11 @@ def check_trace(host, delivery, receipt, organize, formatter):
         "opening",
         "minutes",
     ]
-    assert trace["blocks"][1]["decision"]["id"] == receipt["id"]
+    assert trace["blocks"][1]["decision"] == receipt
+    assert receipt["choice"] == "accept" and receipt["actor"] and receipt["grant"] is None
+    materials = [b["material"] for b in trace["blocks"][:2]]
+    assert len({m["attempt"] for m in materials}) == 2
+    assert all(m["attempt"] == m["execution"]["run"] for m in materials)
     assert [b["material"]["execution"]["spool"] for b in trace["blocks"][:2]] == [
         formatter,
         organize,

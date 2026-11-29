@@ -602,9 +602,19 @@ fn captured_driver_proposal_is_reconciled_atomically_under_its_authority() {
 fn public_run_selection_excludes_driver_reservations() {
     let f = Fixture::graph_task();
     f.insert("instance", "driver-x", json!({"id":"driver-x","task":"task","spool":"sample","owner":"x","dedicated":true,"status":"running"}));
+    f.insert(
+        "instance",
+        "foreign",
+        json!({"id":"foreign","task":"other","spool":"sample","status":"running"}),
+    );
     for (selector, value, error) in [
         ("--spool", "sample", "Load the spool first"),
         ("--instance", "driver-x", "Instance reserved for driver"),
+        (
+            "--instance",
+            "foreign",
+            "Instance outside requested task or spool",
+        ),
     ] {
         let out = f.run(&["run", "--task", "task", selector, value, "true"]);
         assert!(!out.status.success());

@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import uuid
 
+from parallel_reviews import parallel_reviews
 from provenance_host import Host, content, endpoint, output, version
 
 
@@ -137,6 +138,7 @@ def exercise(host, repo, refs):
     items = host.provenance("inbox")["items"]
     assert [item["text"] for item in items] == [*lines, lines[0]]
     assert [item["receipt"] for item in items] == receipts
+    parallel_reviews(host, workspace, narrow, selected, lines, policy, routes)
 
 
 if __name__ == "__main__":
@@ -153,4 +155,4 @@ if __name__ == "__main__":
             finally:
                 for ref in reversed(refs):
                     subprocess.run(["container","image","delete",ref],check=True)
-    print("Verified pinned follow-ups, isolated two-block input, empty work and rejection of private citations.")
+    print("Verified pinned follow-ups, isolated two-block input, parallel isolated reviews, MCP replay and explicit retry after worker loss.")

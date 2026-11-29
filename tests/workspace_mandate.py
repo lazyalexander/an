@@ -83,6 +83,7 @@ def exercise(host, workspace, subject, controller, owner, items):
                         denied="Report-bound decision must reject")
         receipt = decide()
         assert receipt == decide() and receipt["mandate"] == ref and receipt["standard"] == standard
+        assert receipt["grant"] == second["grant"] and receipt["actor"] == f"agent:{second['grant']}"
         assert receipt["mandate_owner"] == hashlib.sha256(owner.encode()).hexdigest()
     finally:
         client.close()
