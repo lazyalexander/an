@@ -17,3 +17,5 @@ Agent 通过任务级 MCP 编排工作、检验结果，人或获得明确委托
 [架构](docs/architecture.md) · [Spool 镜像规范](docs/spool-images.md) · [工作区绑定](docs/workspaces.md) · [权限机制](docs/permissions.md) · [增量任务与宏 UI](docs/graph-studio.md) · [配置](docs/configuration.md)
 
 [后端目标与进度](docs/backend-roadmap.zh-CN.md) · [能力清单](capabilities.toml)
+
+[统一验收入口](docs/acceptance.zh-CN.md)

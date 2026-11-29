@@ -17,3 +17,5 @@ Pressure drawing, CAD, image providers and the visual composition benchmark live
 [Architecture](docs/architecture.md) · [Spool image format](docs/spool-images.md) · [Workspace bindings](docs/workspaces.md) · [Permissions](docs/permissions.md) · [Incremental tasks and Studio](docs/graph-studio.md) · [Configuration](docs/configuration.md)
 
 [Backend roadmap](docs/backend-roadmap.zh-CN.md) · [Capability inventory](capabilities.toml)
+
+[Acceptance runner](docs/acceptance.zh-CN.md)

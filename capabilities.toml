@@ -1,78 +1,79 @@
-schema_version = 1
-baseline_commit = "25eef912455e63dd37397c7baa549db0ece0bc05"
+schema_version = 2
+baseline_commit = "a8a024e2e0274ffc04c80a0f4a704d947703f717"
 baseline_worktree = true
-latest_report = "docs/baselines/2026-11-30-grant-refactor.md"
+latest_report = "docs/baselines/2026-11-30-unified-acceptance.md"
 reviewed_on = "2026-11-30"
+# requires contains machine-readable prerequisites; see docs/acceptance.zh-CN.md.
 # scoped means implemented within the stated scope; it does not imply a current test pass.
 
 [[checks]]
 id = "rust"
 group = "quick"
 argv = ["cargo", "test", "--offline", "--quiet"]
-requires = ["Rust toolchain", "Python 3.11+"]
+requires = ["cargo", "rustc", "python3"]
 helpers = []
 
 [[checks]]
 id = "provenance"
 group = "system"
 argv = ["python3", "tests/provenance_mcp.py"]
-requires = ["target/debug/an"]
+requires = ["an", "python3"]
 helpers = []
 
 [[checks]]
 id = "minutes"
 group = "system"
 argv = ["python3", "examples/minutes/provenance.py"]
-requires = ["target/debug/an", "Apple Container", "local minutes images"]
+requires = ["an", "python3", "container", "image:an-minutes-organize:provenance", "image:an-minutes-format:confirmation"]
 helpers = []
 
 [[checks]]
 id = "recorded-decisions"
 group = "system"
 argv = ["python3", "tests/recorded_decisions.py"]
-requires = ["target/debug/an"]
+requires = ["an", "python3"]
 helpers = []
 
 [[checks]]
 id = "notifications"
 group = "system"
 argv = ["python3", "tests/decision_notifications.py"]
-requires = ["target/debug/an"]
+requires = ["an", "python3"]
 helpers = []
 
 [[checks]]
 id = "workspace"
 group = "system"
 argv = ["python3", "tests/workspace_inbox.py"]
-requires = ["target/debug/an", "Apple Container", "an-minutes-organize:provenance"]
+requires = ["an", "python3", "container", "image:an-minutes-organize:provenance"]
 helpers = ["tests/execution_snapshot.py", "tests/workspace_mandate.py"]
 
 [[checks]]
 id = "reviews"
 group = "system"
 argv = ["python3", "tests/spool_follow_up.py"]
-requires = ["target/debug/an", "Apple Container", "an-minutes-organize:provenance", "an-minutes-format:confirmation"]
+requires = ["an", "python3", "container", "image:an-minutes-organize:provenance", "image:an-minutes-format:confirmation"]
 helpers = ["tests/parallel_reviews.py", "tests/review_disclosure.py", "tests/single_review_approval.py"]
 
 [[checks]]
 id = "models"
 group = "system"
 argv = ["python3", "tests/model_node_smoke.py"]
-requires = ["target/debug/an", "counted backend"]
+requires = ["an", "python3"]
 helpers = []
 
 [[checks]]
 id = "projections-bench"
 group = "benchmark"
 argv = ["cargo", "test", "--release", "--offline", "provenance::benchmark", "--", "--ignored", "--nocapture"]
-requires = ["Rust toolchain"]
+requires = ["cargo", "rustc"]
 helpers = []
 
 [[checks]]
 id = "inbox-bench"
 group = "benchmark"
 argv = ["python3", "tests/workspace_inbox_benchmark.py"]
-requires = ["Python 3"]
+requires = ["python3"]
 helpers = []
 
 [[capabilities]]
@@ -190,8 +191,8 @@ id = "performance"
 stage = 0
 status = "partial"
 title = "性能基线"
-scope = "已有来源、影响、历史和收件箱查询 benchmark。"
-gap = "需补真实 CLI/MCP、磁盘数据库、调度耗时及机器可读基线。"
+scope = "来源、影响、历史和收件箱查询 benchmark 已接入统一入口，保存逐轮机器可读基线。"
+gap = "CLI/MCP 授权链、审计写入和调度端到端耗时尚未测量；需另行确定测量范围。"
 checks = ["projections-bench", "inbox-bench"]
 design = "docs/architecture.md"
 
@@ -199,7 +200,7 @@ design = "docs/architecture.md"
 id = "runtime-pressure"
 group = "reliability"
 argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "pressure"]
-requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+requires = ["an", "python3", "container", "image"]
 parameters = ["image"]
 helpers = ["tests/fixtures/guest_memory_pressure.py"]
 
@@ -207,7 +208,7 @@ helpers = ["tests/fixtures/guest_memory_pressure.py"]
 id = "runtime-worker-loss"
 group = "reliability"
 argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "worker-loss"]
-requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+requires = ["an", "python3", "container", "image"]
 parameters = ["image"]
 helpers = ["tests/fixtures/guest_memory_pressure.py"]
 
@@ -215,7 +216,7 @@ helpers = ["tests/fixtures/guest_memory_pressure.py"]
 id = "runtime-guest-loss"
 group = "reliability"
 argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "guest-loss"]
-requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+requires = ["an", "python3", "container", "image"]
 parameters = ["image"]
 helpers = ["tests/fixtures/guest_memory_pressure.py"]
 
@@ -223,7 +224,7 @@ helpers = ["tests/fixtures/guest_memory_pressure.py"]
 id = "runtime-oom"
 group = "reliability"
 argv = ["python3", "tests/apple_reliability.py", "{image}", "--mode", "oom"]
-requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+requires = ["an", "python3", "container", "image"]
 parameters = ["image"]
 helpers = ["tests/fixtures/guest_memory_pressure.py"]
 
@@ -231,7 +232,7 @@ helpers = ["tests/fixtures/guest_memory_pressure.py"]
 id = "runtime-soak"
 group = "reliability"
 argv = ["python3", "tests/apple_mixed_soak.py", "{image}", "--seconds", "7200"]
-requires = ["target/debug/an", "Apple Container", "operator-selected Python 3 image"]
+requires = ["an", "python3", "container", "image"]
 parameters = ["image"]
 helpers = ["tests/apple_reliability.py"]
 
@@ -239,5 +240,34 @@ helpers = ["tests/apple_reliability.py"]
 id = "runtime-reboot"
 group = "manual"
 procedure = "docs/container-engine.zh-CN.md"
-requires = ["operator-confirmed host interruption", "persistent case directory", "Apple Container"]
+requires = ["container"]
 helpers = ["tests/apple_reboot_acceptance.py"]
+
+
+[[checks]]
+id = "format"
+group = "quick"
+argv = ["cargo", "fmt", "--check"]
+requires = ["cargo", "rustfmt"]
+helpers = []
+
+[[checks]]
+id = "clippy"
+group = "quick"
+argv = ["cargo", "clippy", "--offline", "--all-targets", "--", "-D", "warnings"]
+requires = ["cargo", "cargo-clippy"]
+helpers = []
+
+[[checks]]
+id = "acceptance-runner"
+group = "quick"
+argv = ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_acceptance_runner.py"]
+requires = ["python3"]
+helpers = []
+
+[[checks]]
+id = "registry-upgrade"
+group = "system"
+argv = ["python3", "tests/registry_upgrade_smoke.py"]
+requires = ["an", "python3"]
+helpers = []
