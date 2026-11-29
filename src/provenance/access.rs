@@ -12,6 +12,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewReturn {
+    pub spool: String,
+    pub argv: Vec<String>,
+    pub port: String,
+    pub source: BlockRef,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "right", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Right {
     Read {
@@ -35,6 +44,8 @@ pub enum Right {
         snapshot: String,
     },
     ProvideReview {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preapprove: Option<ReviewReturn>,
         node: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         return_blocks: Option<std::collections::BTreeMap<String, Vec<BlockRef>>>,

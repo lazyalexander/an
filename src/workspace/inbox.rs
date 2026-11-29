@@ -39,12 +39,29 @@ pub(crate) fn authorize(
     get(db, "workspace_primary", &ws).context("Workspace has no primary inbox")?;
     let registered = crate::provenance::block_registration(db, &actor.task, source)?
         .context("Review block unavailable in source task")?;
-    let evidence = if let Some(id) = registered.attempt {
-        let run = find(db, "run", &id)?.unwrap_or(Value::Null);
+    let evidence = if let Some(ref id) = registered.attempt {
+        let run = find(db, "run", id)?.unwrap_or(Value::Null);
         super::follow_up::disclosure(db, &run, false)?
     } else {
         None
     };
+    if registered.attempt.is_some() && evidence.is_none() {
+        let material = crate::provenance::registered_material(db, &actor.task, source)?;
+        if let Some(approval) =
+            super::follow_up::return_approval(db, &actor.task, &material, Some(source))?
+        {
+            return permission::review_gate(
+                db,
+                &actor.task,
+                "submit_review",
+                json!([source, ws]),
+                json!(["review"]),
+                request,
+                &[json!(["submit_review", source, ws])],
+                Some(&approval),
+            );
+        }
+    }
     permission::disclosure_gate(
         db,
         &actor.task,
@@ -136,6 +153,13 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
             if let Some(id) = delegated.get("disclosure_request") {
                 receipt["disclosure_request"] = id.clone();
             }
+            let material = crate::provenance::registered_material(db, &actor.task, source)?;
+            if let Some(approval) =
+                super::follow_up::return_approval(db, &actor.task, &material, Some(source))?
+            {
+                consume_review_approval(db, &approval, &id)?;
+                receipt["review_approval"] = json!(approval);
+            }
             if let Some(parent) = run.get("review_grant") {
                 receipt["review_grant"] = parent.clone();
             }
@@ -154,6 +178,33 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
         ],
     )?;
     Ok(receipt)
+}
+
+fn consume_review_approval(db: &Connection, approval: &str, receipt: &str) -> Result<()> {
+    let inserted = db.execute(
+        "INSERT INTO objects(kind,id,body) VALUES('review_return',?,json_quote(?)) ON CONFLICT(kind,id) DO NOTHING",
+        params![approval,receipt],
+    )?;
+    ensure!(inserted == 1, "Approved review already handed in");
+    Ok(())
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    #[test]
+    fn rollback_leaves_the_review_available_and_commit_spends_it_once() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        let tx = db.transaction()?;
+        consume_review_approval(&tx, "approval", "interrupted")?;
+        tx.rollback()?;
+        consume_review_approval(&db, "approval", "accepted")?;
+        assert!(consume_review_approval(&db, "approval", "other").is_err());
+        assert_eq!(get(&db, "review_return", "approval")?, "accepted");
+        Ok(())
+    }
 }
 
 pub(crate) fn list(db: &Connection, actor: &Actor) -> Result<Value> {

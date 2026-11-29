@@ -4,6 +4,20 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
+/// Called under the input transaction or immediately before committing provision intent.
+pub(crate) fn approval_available(db: &Connection, approval: &str, attempt: &str) -> Result<bool> {
+    if let Some(owner) = crate::store::find(db, "review_invocation", approval)? {
+        return Ok(owner == attempt);
+    }
+    // Older registries recorded provision intent on the run alone.
+    Ok(!db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM objects WHERE kind='run' AND id<>?
+        AND json_extract(body,'$.review_provision.approval')=?)",
+        params![attempt, approval],
+        |r| r.get::<_, bool>(0),
+    )?)
+}
+
 pub(crate) fn active_grant(db: &Connection, task: &str, reference: &Value) -> Result<Value> {
     let grant = get(
         db,
@@ -121,6 +135,55 @@ fn direct_disclosure(db: &Connection, run: &Value, exporting: bool) -> Result<Op
     Ok((exporting || !covered).then(|| serde_json::json!({"reason":if exporting {"review export requires destination approval"} else {"provided sources exceed return scope"},"grant":parent,"attempt":run["id"],"inputs":receipt["inputs"]})))
 }
 
+pub(crate) fn return_approval(
+    db: &Connection,
+    task: &str,
+    material: &Value,
+    source: Option<&provenance::BlockRef>,
+) -> Result<Option<String>> {
+    let Some(attempt) = material["attempt"].as_str() else {
+        return Ok(None);
+    };
+    let Some(run) = crate::store::find(db, "run", attempt)? else {
+        return Ok(None);
+    };
+    let Some(parent) = run.get("review_grant") else {
+        return Ok(None);
+    };
+    let grant = get(
+        db,
+        "provenance_grant",
+        parent.as_str().context("Missing review grant ID")?,
+    )?;
+    if run["review_provision"]["approval"] != grant["review_approval"]
+        || grant["review_approval"].is_null()
+        || provenance::require_active_grant(db, task, &grant).is_err()
+    {
+        return Ok(None);
+    }
+    let terms = &grant["rights"][0]["preapprove"];
+    if terms.is_null()
+        || terms["port"] != material["port"]
+        || terms["argv"] != run["argv"]
+        || terms["spool"] != run["spool"]
+        || source.is_some_and(|s| serde_json::json!(s) != terms["source"])
+        || disclosure(db, &run, false)?.is_some()
+    {
+        return Ok(None);
+    }
+    if let Some(block) = source {
+        let report: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pv_artifact WHERE id=? AND kind='report')",
+            [&block.artifact.0],
+            |row| row.get(0),
+        )?;
+        if !report {
+            return Ok(None);
+        }
+    }
+    Ok(grant["review_approval"].as_str().map(str::to_owned))
+}
+
 pub(crate) fn check(
     db: &Connection,
     task: &str,
@@ -130,6 +193,14 @@ pub(crate) fn check(
     if let Some(id) = node.get("review_grant") {
         let grant = active_grant(db, task, id)?;
         let terms = &grant["rights"][0];
+        if let Some(contract) = terms.get("preapprove") {
+            ensure!(
+                contract["spool"] == node["spool"]
+                    && contract["argv"] == node["argv"]
+                    && node["outputs"] == serde_json::json!([contract["port"]]),
+                "Outside approved review invocation"
+            );
+        }
         ensure!(
             terms["node"] == node["id"]
                 && terms["follow_up"] == node["follow_up"]
@@ -212,6 +283,27 @@ pub(crate) fn check(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provision_approval_belongs_to_one_attempt_in_new_and_legacy_registries() -> Result<()> {
+        use crate::store::put;
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        assert!(approval_available(&db, "once", "first")?);
+        put(
+            &db,
+            "run",
+            "first",
+            &json!({"review_provision":{"status":"unknown","approval":"once"}}),
+        )?;
+        assert!(approval_available(&db, "once", "first")?);
+        assert!(!approval_available(&db, "once", "replacement")?);
+        put(&db, "review_invocation", "once", &json!("first"))?;
+        db.execute("DELETE FROM objects WHERE kind='run'", [])?;
+        assert!(approval_available(&db, "once", "first")?);
+        assert!(!approval_available(&db, "once", "replacement")?);
+        Ok(())
+    }
 
     #[test]
     fn child_authentication_observes_committed_parent_revocation() -> Result<()> {

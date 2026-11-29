@@ -21,6 +21,8 @@ The eight designs above govern backend development. Step one has a headless acce
 
 The earlier Studio-centered proposal is retained in [repository history](https://github.com/lazyalexander/an/blob/d7572d2/docs/architecture.md). The [Studio protocol](graph-studio.md) documents the existing integration. Domain workflows and their rendering choices belong in the example spools.
 
+A controller may preapprove one pinned review invocation and one hand-in to the primary inbox. Under the default ask policy the headless acceptance case records three individual confirmations or one combined confirmation.
+
 ## Backend change guide
 
 | When changing | Start here | Contract to preserve |

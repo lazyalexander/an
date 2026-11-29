@@ -57,6 +57,12 @@ def exercise_disclosure(host, workspace, previous, public, private_text, policy)
         "follow_up": previous["follow_up"],
         "review_blocks": selection,
         "return_blocks": {"minutes": [public]},
+        "preapprove": {
+            "argv": ["python3", "-c", GUEST],
+            "spool": spool,
+            "port": "public-summary.txt",
+            "source": report,
+        },
     }
     parent = host.provenance("grant", target=host.task, rights=[right])["grant"]
     filename = "public-summary.txt"

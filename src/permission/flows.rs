@@ -4,6 +4,13 @@ use crate::store::{canonical, find, get, hash, put, uid};
 use anyhow::{anyhow, ensure, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
+enum Authority<'a> {
+    Standard,
+    Route(&'a Value),
+    Confirm(&'a Value),
+    Review(&'a str),
+}
+
 pub fn gate(
     db: &Connection,
     task: &str,
@@ -24,7 +31,16 @@ pub fn gate_flows(
     request: Option<&str>,
     required: &[Value],
 ) -> Result<Option<Value>> {
-    gate_inner(db, task, op, scope, details, request, required, None, None)
+    gate_inner(
+        db,
+        task,
+        op,
+        scope,
+        details,
+        request,
+        required,
+        Authority::Standard,
+    )
 }
 
 /// An exceptional disclosure requires confirmation scoped to the frozen evidence.
@@ -40,7 +56,14 @@ pub fn disclosure_gate(
     approval: Option<&Value>,
 ) -> Result<Option<Value>> {
     gate_inner(
-        db, task, op, scope, details, request, required, None, approval,
+        db,
+        task,
+        op,
+        scope,
+        details,
+        request,
+        required,
+        approval.map_or(Authority::Standard, Authority::Confirm),
     )
 }
 
@@ -63,8 +86,30 @@ pub fn graph_gate(
         details,
         request,
         std::slice::from_ref(&flow),
-        Some(&route),
-        None,
+        Authority::Route(&route),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn review_gate(
+    db: &Connection,
+    task: &str,
+    op: &str,
+    scope: Value,
+    details: Value,
+    request: Option<&str>,
+    required: &[Value],
+    prior: Option<&str>,
+) -> Result<Option<Value>> {
+    gate_inner(
+        db,
+        task,
+        op,
+        scope,
+        details,
+        request,
+        required,
+        prior.map_or(Authority::Standard, Authority::Review),
     )
 }
 
@@ -77,9 +122,14 @@ fn gate_inner(
     details: Value,
     request: Option<&str>,
     required: &[Value],
-    route: Option<&Value>,
-    approval: Option<&Value>,
+    authority: Authority,
 ) -> Result<Option<Value>> {
+    let (route, approval, prior) = match authority {
+        Authority::Standard => (None, None, None),
+        Authority::Route(route) => (Some(route), None, None),
+        Authority::Confirm(scope) => (None, Some(scope), None),
+        Authority::Review(request) => (None, None, Some(request)),
+    };
     let (turn, flows, host) = context(db, task)?;
     let revisions = json!([turn, flows["revision"], host["revision"]]);
     if let Some(rules) = flows["flows"].as_array() {
@@ -90,12 +140,14 @@ fn gate_inner(
     }
     let effect = canonical(&json!([op, scope, details]));
     let mut decision = host["default"].as_str().unwrap_or("unavailable");
+    let mut explicit_ask = false;
     for e in host["effects"]
         .as_array()
         .ok_or_else(|| anyhow!("Invalid host policy"))?
     {
         if decision_key(e)? == effect {
             decision = e["decision"].as_str().unwrap_or("unavailable");
+            explicit_ask = decision == "ask";
             break;
         }
     }
@@ -116,7 +168,9 @@ fn gate_inner(
         None => crate::intent::Match::Standard,
     };
     let waiting = intent == crate::intent::Match::Pending;
-    let individual = approval.is_some() || intent == crate::intent::Match::Ask;
+    let individual = approval.is_some()
+        || (prior.is_some() && explicit_ask)
+        || intent == crate::intent::Match::Ask;
     let approved = approval.is_none() && matches!(intent, crate::intent::Match::Allow(_));
     if let Some(id) = request {
         let mut r = get(db, "request", id)?;
@@ -148,6 +202,15 @@ fn gate_inner(
             "effect",
             &uid(),
             &json!({"task":task,"operation":op,"scope":scope,"details":details,"revisions":revisions,"authority":"intent","intent":id,"route":route}),
+        )?;
+        return Ok(None);
+    }
+    if let Some(id) = prior.filter(|_| !waiting && !individual && !explicit_ask) {
+        put(
+            db,
+            "effect",
+            &uid(),
+            &json!({"task":task,"operation":op,"scope":scope,"details":details,"revisions":revisions,"authority":"review","approval":id}),
         )?;
         return Ok(None);
     }

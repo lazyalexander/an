@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import uuid
 
+from single_review_approval import compare_approvals
 from review_disclosure import exercise_disclosure
 from parallel_reviews import parallel_reviews
 from provenance_host import Host, content, endpoint, output, version
@@ -139,6 +140,7 @@ def exercise(host, repo, refs):
     items = host.provenance("inbox")["items"]
     assert [item["text"] for item in items] == [*lines, lines[0]]
     assert [item["receipt"] for item in items] == receipts
+    compare_approvals(host, workspace, narrow, selected[0], lines[0], policy, routes)
     exercise_disclosure(host, workspace, narrow, selected[0], private, policy)
     parallel_reviews(host, workspace, narrow, selected, lines, policy, routes)
 

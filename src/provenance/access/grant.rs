@@ -95,6 +95,40 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             return Ok(request);
         }
     }
+    let mut review_approval = None;
+    if let [Right::ProvideReview {
+        preapprove: Some(terms),
+        review_blocks,
+        ..
+    }] = rights.as_slice()
+    {
+        ensure!(
+            !terms.argv.is_empty() && !terms.port.is_empty(),
+            "Expected report command and port"
+        );
+        let mut flows: Vec<_> = review_blocks
+            .values()
+            .flatten()
+            .map(|block| json!(["block_input", block, terms.spool]))
+            .collect();
+        flows.push(json!(["preview", terms.spool, "provenance"]));
+        flows.push(json!(["submit_review", terms.source, workspace]));
+        let scope = json!([workspace, "primary", rights]);
+        let request = args["request_id"].as_str();
+        if let Some(pending) = permission::disclosure_gate(
+            db,
+            target,
+            "approve_review",
+            scope,
+            json!(flows),
+            request,
+            &flows,
+            Some(&json!("one review")),
+        )? {
+            return Ok(pending);
+        }
+        review_approval = Some(request.context("Review requires explicit approval")?);
+    }
     let mut review_parent = None;
     if let [Right::SubmitReview { source }] = rights.as_slice() {
         if let Some(attempt) =
@@ -204,6 +238,9 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
                 record["disclosure_request"] = json!(request);
             }
         }
+    }
+    if let Some(approval) = review_approval {
+        record["review_approval"] = json!(approval);
     }
     if let Some(parent) = review_parent {
         record["review_parent"] = parent;

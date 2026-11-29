@@ -68,14 +68,16 @@ pub fn admit(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         return Ok(json!({"admitted":id}));
     }
     let (mut record, origin) = resolve(db, &actor.task, &material)?;
-    if let Some(pending) = permission::gate(
+    let approval = crate::workspace::follow_up::return_approval(db, &actor.task, &record, None)?;
+    if let Some(pending) = permission::review_gate(
         db,
         &actor.task,
         "preview",
         json!([origin, "provenance", id]),
         json!([record["revision"]]),
         args["request_id"].as_str(),
-        Some(json!(["preview", origin, "provenance"])),
+        &[json!(["preview", origin, "provenance"])],
+        approval.as_deref(),
     )? {
         return Ok(pending);
     }

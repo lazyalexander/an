@@ -156,6 +156,16 @@ impl WorkerRun<'_> {
             let grant = crate::workspace::follow_up::active_grant(&tx, self.task, parent)?;
             crate::workspace::follow_up::check_provision(&grant, &self.run["bound_inputs"])?;
             self.run["review_provision"] = json!({"status":"unknown","grant":parent,"attempt":self.id,"inputs":self.run["bound_inputs"]});
+            if let Some(requests) = self.run.get("retry_approvals").cloned() {
+                self.run["review_provision"]["retry_approvals"] = requests;
+            } else if let Some(id) = grant["review_approval"].as_str() {
+                ensure!(
+                    crate::workspace::follow_up::approval_available(&tx, id, self.id)?,
+                    "Review approval belongs to another invocation"
+                );
+                put(&tx, "review_invocation", id, &json!(self.id))?;
+                self.run["review_provision"]["approval"] = json!(id);
+            }
             save(&tx, "run", &self.run)?;
             tx.commit()?;
             db.transaction_with_behavior(TransactionBehavior::Immediate)?

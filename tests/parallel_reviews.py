@@ -122,12 +122,38 @@ def parallel_reviews(host, workspace, template, refs, lines, policy, routes):
             )
         )
 
+    right = dict(
+        right="provide_review",
+        node=recovery["id"],
+        follow_up=recovery["follow_up"],
+        review_blocks=recovery["review_blocks"],
+        preapprove=dict(
+            spool=recovery["spool"],
+            argv=recovery["argv"],
+            port="report.txt",
+            source=endpoint(recovery["id"], "finding"),
+        ),
+    )
+    recovery["review_grant"] = host.provenance(
+        "grant", target=host.task, rights=[right]
+    )["grant"]
     host.submit("worker-loss", [recovery])
     ((previous, directory),) = wait_ready(host, [recovery])
     name = recovery["id"]
     recover_worker(host, name, previous)
+    queued = host.graph("state")["activity"][name]
+    assert queued["status"] == "permission_required" and not queued.get("run"), queued
+    request = queued["requests"]["minutes"]
+    original = read_record(host, "run", previous)["review_provision"]["approval"]
+    assert read_record(host, "request", request)["disclosure"] == {
+        "retry_attempt": queued["id"],
+        "previous_approval": original,
+    }
+    host.approve(request)
     ((replacement, fresh_directory),) = wait_ready(host, [recovery])
     assert previous != replacement and directory != fresh_directory
+    proof = read_record(host, "run", replacement)["review_provision"]
+    assert proof["retry_approvals"] == [request] and "approval" not in proof
     release(fresh_directory)
     state = host.wait(name)
     assert state["evidence"]["run"] == replacement
@@ -156,6 +182,12 @@ def revocation_cases(host, workspace, template, ref, text, policy, routes):
         right = {
             "right": "provide_review",
             "node": node["id"],
+            "preapprove": {
+                "argv": node["argv"],
+                "spool": node["spool"],
+                "port": "report.txt",
+                "source": endpoint(node["id"], "finding"),
+            },
             "follow_up": node["follow_up"],
             "review_blocks": node["review_blocks"],
         }

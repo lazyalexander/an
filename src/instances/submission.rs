@@ -49,6 +49,7 @@ pub(super) fn submit(
     let named = args.get("inputs").filter(|v| !v.is_null());
     let bindings = input_bindings(args, manifest)?;
     let mut tickets = Vec::new();
+    let mut retry_approvals = Vec::new();
     let mut decisions = Vec::new();
     let mut files = json!({});
     let mut provenance_inputs = json!({});
@@ -151,15 +152,49 @@ pub(super) fn submit(
                     .iter()
                     .map(|block| json!(["block_input", block, spool]))
                     .collect();
-                permission::gate_flows(
-                    &tx,
-                    task,
-                    "block_input",
-                    json!([blocks, spool, rev]),
-                    details,
-                    request,
-                    &flows,
-                )?
+                let parent = args["_review_grant"]
+                    .as_str()
+                    .map(|id| crate::workspace::follow_up::active_grant(&tx, task, &json!(id)))
+                    .transpose()?;
+                let approval = parent.as_ref().and_then(|p| p["review_approval"].as_str());
+                let scope = json!([blocks, spool, rev]);
+                let attempt = string(args, "_graph_run")?;
+                match approval {
+                    Some(prior)
+                        if !crate::workspace::follow_up::approval_available(
+                            &tx, prior, attempt,
+                        )? =>
+                    {
+                        let pending = permission::disclosure_gate(
+                            &tx,
+                            task,
+                            "block_input",
+                            scope,
+                            details,
+                            request,
+                            &flows,
+                            Some(&json!({"retry_attempt":attempt,"previous_approval":prior})),
+                        )?;
+                        if pending.is_none() {
+                            retry_approvals.push(
+                                request
+                                    .context("Replacement review needs fresh confirmation")?
+                                    .to_owned(),
+                            );
+                        }
+                        pending
+                    }
+                    _ => permission::review_gate(
+                        &tx,
+                        task,
+                        "block_input",
+                        scope,
+                        details,
+                        request,
+                        &flows,
+                        approval,
+                    )?,
+                }
             } else if let Some(reference) = port.and_then(|name| args["_graph_sources"].get(name)) {
                 let input = json!({"source":source,"revision":rev});
                 let binding = args["_graph_bindings"].get(source).unwrap_or(&input);
@@ -221,6 +256,9 @@ pub(super) fn submit(
     if args["_graph_run"].is_string() {
         if let Some(parent) = args["_review_grant"].as_str() {
             r["review_grant"] = json!(parent);
+            if !retry_approvals.is_empty() {
+                r["retry_approvals"] = json!(retry_approvals);
+            }
         }
         r["graph_bindings"] = args["_graph_bindings"].clone();
         let digest = spool.rsplit_once('@').context("Invalid admitted image")?.1;
