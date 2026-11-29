@@ -1,5 +1,6 @@
 //! Capability lookup is repeated in the operation transaction, including on replay.
 mod grant;
+pub(super) mod record;
 use super::domain::{ArtifactId, BlockRef, VersionId};
 use crate::{
     permission,
@@ -7,6 +8,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 pub(super) use grant::{grant, revoke};
+use record::GrantRecord;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -89,35 +91,28 @@ pub fn scoped() -> bool {
 }
 
 pub(crate) fn require_active_grant(db: &Connection, task: &str, record: &Value) -> Result<()> {
+    let record = GrantRecord::parse(record)?;
     ensure!(
-        record["active"] == true
-            && record["target"] == task
-            && record["epoch"].is_string()
-            && permission::delegation_scope(db, task)? == record["target_scope"]
-            && permission::delegation_scope(
-                db,
-                record["task"].as_str().context("Invalid issuer")?
-            )? == record["source_scope"],
+        record.active
+            && record.target == task
+            && permission::delegation_scope(db, task)? == record.target_scope
+            && permission::delegation_scope(db, &record.task)? == record.source_scope,
         "Inactive delegation"
     );
-    if let Some(parent) = record.get("snapshot_parent") {
-        let parent = get(
-            db,
-            "provenance_grant",
-            parent.as_str().context("Invalid snapshot parent")?,
-        )?;
+    if let Some(parent_id) = &record.snapshot_parent {
+        let parent = GrantRecord::load(db, parent_id)?;
         ensure!(
-            parent["delegate_snapshot"] == true
-                && parent.get("snapshot_parent").is_none()
-                && parent["rights"] == record["rights"],
+            parent.delegate_snapshot == Some(true)
+                && parent.snapshot_parent.is_none()
+                && parent.rights == record.rights,
             "Inactive delegation"
         );
-        require_active_grant(db, task, &parent)?;
+        require_active_grant(db, task, &serde_json::to_value(parent)?)?;
     }
-    if let Some(parent) = record.get("review_parent") {
-        crate::workspace::follow_up::active_grant(db, task, parent)?;
+    if let Some(parent) = &record.review_parent {
+        crate::workspace::follow_up::active_grant(db, task, &serde_json::json!(parent))?;
     }
-    if let Some(reference) = record.get("mandate") {
+    if let Some(reference) = &record.mandate {
         crate::workspace::mandate::current(db, task, &serde_json::from_value(reference.clone())?)?;
     }
     Ok(())
@@ -130,9 +125,9 @@ impl Actor {
             let digest = hash(token.as_bytes());
             let grant = find(db, "provenance_key", &digest)?.context("Inactive delegation")?;
             let grant_id = grant.as_str().context("Invalid delegation")?;
-            let record = get(db, "provenance_grant", grant_id)?;
-            require_active_grant(db, task, &record)?;
-            let rights: Vec<Right> = serde_json::from_value(record["rights"].clone())?;
+            let record = GrantRecord::load(db, grant_id)?;
+            require_active_grant(db, task, &serde_json::to_value(&record)?)?;
+            let rights = record.rights()?;
             if let [Right::SubmitReview { source }] = rights.as_slice() {
                 if let Some(attempt) =
                     super::block_registration(db, task, source)?.and_then(|entry| entry.attempt)

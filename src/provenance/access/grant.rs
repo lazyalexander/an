@@ -1,4 +1,4 @@
-use super::{Actor, Right};
+use super::{record::GrantRecord, Actor, Right};
 use crate::{
     permission,
     store::{get, hash, put, uid},
@@ -43,7 +43,112 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
                 && matches!(rights.as_slice(), [Right::InspectSnapshot { .. }])),
         "Delegation requires a same-task snapshot"
     );
-    for right in &rights {
+    validate_rights(db, actor, target, &rights)?;
+    if let Some(id) = rights.iter().find_map(|right| match right {
+        Right::InspectSnapshot { snapshot } => Some(snapshot),
+        _ => None,
+    }) {
+        ensure!(
+            rights.len() == 1,
+            "Snapshot reader requires an exclusive read-only grant"
+        );
+        if let Some(request) = crate::provenance::snapshot::authorize(
+            db,
+            actor,
+            id,
+            target,
+            delegable,
+            args["request_id"].as_str(),
+        )? {
+            return Ok(request);
+        }
+    }
+    let review_approval = match prepare_review(db, target, &workspace, &rights, args)? {
+        Approval::Pending(request) => return Ok(request),
+        Approval::Ready(value) => value,
+    };
+    let review_parent = match prepare_return(db, actor, target, &rights, args)? {
+        Approval::Pending(request) => return Ok(request),
+        Approval::Ready(value) => value,
+    };
+    let evidence: Vec<_> = rights
+        .iter()
+        .filter_map(|right| match right {
+            Right::Evidence { snapshot } => Some(snapshot),
+            _ => None,
+        })
+        .collect();
+    if !evidence.is_empty() {
+        if let Some(p) = permission::gate(
+            db,
+            &actor.task,
+            "log",
+            json!(["delegate", target, evidence]),
+            json!([epoch]),
+            args["request_id"].as_str(),
+            None,
+        )? {
+            return Ok(p);
+        }
+    }
+    let authority = match prepare_mandate(db, actor, target, &rights, args)? {
+        Approval::Pending(request) => return Ok(request),
+        Approval::Ready(value) => value,
+    };
+    let id = uid();
+    let secret = uid();
+    let mut record = json!({
+        "id":id, "issuer":actor.id, "task":actor.task, "target":target, "epoch":epoch,
+        "target_scope":permission::delegation_scope(db,target)?,
+        "source_scope":permission::delegation_scope(db,&actor.task)?,
+        "delegate_snapshot":delegable, "rights":rights, "active":true
+    });
+    if let Some((reference, rule)) = authority {
+        record["mandate"] = json!(reference);
+        record["mandate_owner"] = rule["owner"].clone();
+        record["mandate_standard"] = rule["terms"]["standard"].clone();
+    }
+    if matches!(rights.as_slice(), [Right::SubmitReview { .. }]) {
+        if let Some(request) = args["request_id"].as_str() {
+            let authorization = get(db, "request", request)?;
+            if !authorization["disclosure"].is_null() {
+                record["disclosure_request"] = json!(request);
+            }
+        }
+    }
+    if let Some(approval) = review_approval {
+        record["review_approval"] = json!(approval);
+    }
+    if let Some(parent) = review_parent {
+        record["review_parent"] = parent;
+    }
+    GrantRecord::parse(&record)?.save(db, &id)?;
+    put(db, "provenance_key", &hash(secret.as_bytes()), &json!(id))?;
+    Ok(json!({"grant":id,"token":secret}))
+}
+
+pub fn revoke(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
+    actor.controller()?;
+    let id = args["grant"].as_str().context("Expected grant")?;
+    let mut record = GrantRecord::load(db, id)?;
+    let authority = match record.snapshot_parent.as_deref() {
+        Some(parent) => {
+            let parent = GrantRecord::load(db, parent)?;
+            parent.issuer.as_deref() == Some(actor.id.as_str()) && parent.task == actor.task
+        }
+        None => record.issuer.as_deref() == Some(actor.id.as_str()),
+    };
+    ensure!(authority, "Outside authority");
+    if record.active {
+        record.revoked_at = Some(crate::store::unix_seconds()?);
+        record.active = false;
+    }
+    record.save(db, id)?;
+    Ok(json!({"grant":id,"active":false}))
+}
+
+fn validate_rights(db: &Connection, actor: &Actor, target: &str, rights: &[Right]) -> Result<()> {
+    for right in rights {
         ensure!(
             !matches!(right, Right::Release { .. }) || target == actor.task,
             "Release requires the delivery task"
@@ -92,31 +197,27 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             "Inbox delegation requires a single task-local right"
         );
     }
-    if let Some(id) = rights.iter().find_map(|right| match right {
-        Right::InspectSnapshot { snapshot } => Some(snapshot),
-        _ => None,
-    }) {
-        ensure!(
-            rights.len() == 1,
-            "Snapshot reader requires an exclusive read-only grant"
-        );
-        if let Some(request) = crate::provenance::snapshot::authorize(
-            db,
-            actor,
-            id,
-            target,
-            delegable,
-            args["request_id"].as_str(),
-        )? {
-            return Ok(request);
-        }
-    }
+    Ok(())
+}
+
+enum Approval<T> {
+    Pending(Value),
+    Ready(T),
+}
+
+fn prepare_review(
+    db: &Connection,
+    target: &str,
+    workspace: &Value,
+    rights: &[Right],
+    args: &Value,
+) -> Result<Approval<Option<String>>> {
     let mut review_approval = None;
     if let [Right::ProvideReview {
         preapprove: Some(terms),
         review_blocks,
         ..
-    }] = rights.as_slice()
+    }] = rights
     {
         ensure!(
             !terms.argv.is_empty() && !terms.port.is_empty(),
@@ -141,12 +242,26 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             &flows,
             Some(&json!("one review")),
         )? {
-            return Ok(pending);
+            return Ok(Approval::Pending(pending));
         }
-        review_approval = Some(request.context("Review requires explicit approval")?);
+        review_approval = Some(
+            request
+                .context("Review requires explicit approval")?
+                .to_owned(),
+        );
     }
+    Ok(Approval::Ready(review_approval))
+}
+
+fn prepare_return(
+    db: &Connection,
+    actor: &Actor,
+    target: &str,
+    rights: &[Right],
+    args: &Value,
+) -> Result<Approval<Option<Value>>> {
     let mut review_parent = None;
-    if let [Right::SubmitReview { source }] = rights.as_slice() {
+    if let [Right::SubmitReview { source }] = rights {
         if let Some(attempt) =
             crate::provenance::block_registration(db, target, source)?.and_then(|r| r.attempt)
         {
@@ -160,34 +275,24 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         if let Some(pending) =
             crate::workspace::inbox::authorize(db, actor, source, args["request_id"].as_str())?
         {
-            return Ok(pending);
+            return Ok(Approval::Pending(pending));
         }
     }
-    let evidence: Vec<_> = rights
-        .iter()
-        .filter_map(|right| match right {
-            Right::Evidence { snapshot } => Some(snapshot),
-            _ => None,
-        })
-        .collect();
-    if !evidence.is_empty() {
-        if let Some(p) = permission::gate(
-            db,
-            &actor.task,
-            "log",
-            json!(["delegate", target, evidence]),
-            json!([epoch]),
-            args["request_id"].as_str(),
-            None,
-        )? {
-            return Ok(p);
-        }
-    }
+    Ok(Approval::Ready(review_parent))
+}
+
+fn prepare_mandate(
+    db: &Connection,
+    actor: &Actor,
+    target: &str,
+    rights: &[Right],
+    args: &Value,
+) -> Result<Approval<Option<(crate::workspace::mandate::RuleRef, Value)>>> {
     let mut authority = None;
     if let Some(reference) = args.get("mandate") {
         let [Right::RejectWithReport {
             artifact, report, ..
-        }] = rights.as_slice()
+        }] = rights
         else {
             anyhow::bail!("Mandate requires exactly one report-bound rejection");
         };
@@ -230,59 +335,9 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             args["request_id"].as_str(),
             Some(json!(["mandate_reject", artifact, target])),
         )? {
-            return Ok(request);
+            return Ok(Approval::Pending(request));
         }
         authority = Some((reference, rule));
     }
-    let id = uid();
-    let secret = uid();
-    let mut record = json!({
-        "id":id, "issuer":actor.id, "task":actor.task, "target":target, "epoch":epoch,
-        "target_scope":permission::delegation_scope(db,target)?,
-        "source_scope":permission::delegation_scope(db,&actor.task)?,
-        "delegate_snapshot":delegable, "rights":rights, "active":true
-    });
-    if let Some((reference, rule)) = authority {
-        record["mandate"] = json!(reference);
-        record["mandate_owner"] = rule["owner"].clone();
-        record["mandate_standard"] = rule["terms"]["standard"].clone();
-    }
-    if matches!(rights.as_slice(), [Right::SubmitReview { .. }]) {
-        if let Some(request) = args["request_id"].as_str() {
-            let authorization = get(db, "request", request)?;
-            if !authorization["disclosure"].is_null() {
-                record["disclosure_request"] = json!(request);
-            }
-        }
-    }
-    if let Some(approval) = review_approval {
-        record["review_approval"] = json!(approval);
-    }
-    if let Some(parent) = review_parent {
-        record["review_parent"] = parent;
-    }
-    put(db, "provenance_grant", &id, &record)?;
-    put(db, "provenance_key", &hash(secret.as_bytes()), &json!(id))?;
-    Ok(json!({"grant":id,"token":secret}))
-}
-
-pub fn revoke(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
-    actor.controller()?;
-    let id = args["grant"].as_str().context("Expected grant")?;
-    let mut record = get(db, "provenance_grant", id)?;
-    let authority = match record.get("snapshot_parent") {
-        Some(parent) => {
-            let parent_id = parent.as_str().context("Invalid snapshot parent")?;
-            let parent = get(db, "provenance_grant", parent_id)?;
-            parent["issuer"] == actor.id && parent["task"] == actor.task
-        }
-        None => record["issuer"] == actor.id,
-    };
-    ensure!(authority, "Outside authority");
-    if record["active"] == true {
-        record["revoked_at"] = json!(crate::store::unix_seconds()?);
-        record["active"] = json!(false);
-    }
-    put(db, "provenance_grant", id, &record)?;
-    Ok(json!({"grant":id,"active":false}))
+    Ok(Approval::Ready(authority))
 }
