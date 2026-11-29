@@ -1,3 +1,4 @@
+use super::runs;
 use super::{lifecycle::save_observation, worker::reap};
 use super::{request_task_unload, submit};
 use super::{save, string};
@@ -222,6 +223,16 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
         json!({"task":"t","recipient":"dest","revision":rev,"stamp":permission::stamp(&db,"t")?});
     put(&db, "handoff", "handoff-one", &ticket)?;
     let fail = |_: &str, _: &File| Err(std::io::Error::other("injected launch failure"));
+    let mut editable = t.clone();
+    editable["editable"] = json!(["dest"]);
+    put(
+        &db,
+        "run",
+        "legacy",
+        &json!({"task":"t","spool":"dest","status":"unknown"}),
+    )?;
+    let blocked = submit(&mut db, "t", &editable, &mut i, &args, &manifest, fail).unwrap_err();
+    assert!(blocked.to_string().contains("legacy run"));
     let mut missing = args.clone();
     missing["inputs"].as_object_mut().unwrap().remove("c");
     assert!(submit(&mut db, "t", &t, &mut i, &missing, &manifest, fail).is_err());
@@ -243,6 +254,17 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
     let failed = submit(&mut db, "t", &t, &mut i, &args, &manifest, fail)?;
     let run = get(&db, "run", failed.as_str().unwrap())?;
     assert_eq!(run["status"], "failed");
+    let mut log_args = json!({"run":failed});
+    let pending = runs::log(&mut db, "t", &log_args)?;
+    let request_id = string(&pending, "request_id")?;
+    let mut approval = get(&db, "request", request_id)?;
+    approval["state"] = json!("once");
+    put(&db, "request", request_id, &approval)?;
+    log_args["request_id"] = json!(request_id);
+    assert!(runs::log(&mut db, "t", &log_args)?
+        .as_str()
+        .unwrap()
+        .contains("injected launch failure"));
     let phases: Vec<String> = db
         .prepare("SELECT DISTINCT phase FROM pv_flow WHERE attempt=?")?
         .query_map([failed.as_str()], |row| row.get(0))?

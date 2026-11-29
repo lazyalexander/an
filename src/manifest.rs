@@ -196,6 +196,12 @@ mod tests {
             yaml.replace("application/ld+json", "text/*"),
             yaml.replace("application/ld+json", "text/plain, TEXT/plain"),
             yaml.replace("Content", "2026-11-18"),
+            yaml.replace("name: file", "name: Upper"),
+            yaml.replace("Content", "' '"),
+            yaml.replace("[application/ld+json]", "[]"),
+            yaml.replace("application/ld+json", "text/plain; charset=utf-8"),
+            yaml.replace("outputs: []", "outputs: []\nunknown: true"),
+            yaml.replace("outputs: []", "  - {name: file, required: true, description: Text, media_types: [text/plain]}\noutputs: []"),
         ] {
             assert!(parse(invalid.as_bytes()).is_err());
         }

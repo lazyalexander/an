@@ -1,0 +1,57 @@
+[
+  [
+    "task",
+    "legacy-task",
+    {
+      "editable": [],
+      "inputs": {},
+      "work": {}
+    }
+  ],
+  [
+    "revision",
+    "87c3af0efc18f8204a48c24b9dd0e74691486bdab4ff2e6a7da4128a7fa7a557",
+    {
+      "报告.txt": "cHJldmlvdXMgcmV2aXNpb24="
+    }
+  ],
+  [
+    "run",
+    "legacy-run",
+    {
+      "id": "legacy-run",
+      "output": "87c3af0efc18f8204a48c24b9dd0e74691486bdab4ff2e6a7da4128a7fa7a557",
+      "spool": "example",
+      "status": "delivered",
+      "task": "legacy-task"
+    }
+  ],
+  [
+    "turn",
+    "legacy-task",
+    "legacy-turn"
+  ],
+  [
+    "request",
+    "legacy-request",
+    {
+      "details": {},
+      "id": "legacy-request",
+      "operation": "export",
+      "revisions": [
+        "legacy-turn",
+        "legacy",
+        "legacy"
+      ],
+      "scope": [
+        "legacy-run",
+        "87c3af0efc18f8204a48c24b9dd0e74691486bdab4ff2e6a7da4128a7fa7a557",
+        "/fixture/交付"
+      ],
+      "scope_key": "6592495ecfa5de965fe55202c818884a30b26a2bc7f74aa1b3fe8d6eb084134b",
+      "state": "pending",
+      "task": "legacy-task",
+      "turn": "legacy-turn"
+    }
+  ]
+]

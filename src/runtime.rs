@@ -407,3 +407,8 @@ mod cached_admission_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
+mod probe_tests;

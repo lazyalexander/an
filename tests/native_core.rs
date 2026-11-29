@@ -1839,3 +1839,123 @@ fn closing_collects_private_revisions_and_preserves_delivery_lineage() {
     f.graph("finish", json!({})).unwrap();
     assert_eq!(report(), first);
 }
+
+#[test]
+fn workspace_sessions_keys_and_delivery_pages_remain_distinct() {
+    let f = Fixture::new();
+    f.insert("image", "demo", json!("demo"));
+    let workspace = || {
+        f.call(&["workspace", "create", "--spool", "demo"])["workspace"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = workspace();
+    let other = workspace();
+    let bind = |ws: &str, harness: &str, selector: &str| {
+        f.run(&[
+            "workspace",
+            "bind",
+            ws,
+            "--harness",
+            harness,
+            selector,
+            "same",
+        ])
+    };
+    let new = |harness: &str, selector: &str| {
+        f.call(&["task", "new", "--harness", harness, selector, "same"])["task"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(bind(&first, "one", "--key").status.success());
+    assert!(bind(&first, "one", "--session").status.success());
+    assert!(bind(&other, "two", "--session").status.success());
+    assert!(!bind(&other, "one", "--session").status.success());
+    let producer = new("one", "--key");
+    let reader = new("one", "--session");
+    let outsider = new("two", "--session");
+    assert_ne!(producer, reader);
+    f.insert(
+        "instance",
+        "busy",
+        json!({"task":producer,"status":"running"}),
+    );
+    assert!(!f
+        .run(&["task", "new", "--harness", "one", "--key", "same"])
+        .status
+        .success());
+    f.insert(
+        "instance",
+        "busy",
+        json!({"task":producer,"status":"unloaded"}),
+    );
+    assert_ne!(new("one", "--key"), producer);
+    for n in 0..53 {
+        let files = if n == 51 { json!([]) } else { json!(["file"]) };
+        let status = if n == 52 { "failed" } else { "delivered" };
+        f.insert(
+            "run",
+            &n.to_string(),
+            json!({"task":producer,"status":status,"outputs":files,"output":"rev"}),
+        );
+    }
+    let page = f.call(&["deliveries", "--task", &reader]);
+    assert_eq!(page["items"].as_array().unwrap().len(), 50);
+    let next = page["next"].as_i64().unwrap().to_string();
+    let last = f.call(&["deliveries", "--task", &reader, "--after", &next]);
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert_eq!(last["items"][0]["id"], "50");
+    assert_eq!(
+        f.call(&["deliveries", "--task", &outsider])["items"],
+        json!([])
+    );
+}
+
+#[test]
+fn editing_one_host_effect_preserves_other_rules_and_invalidates_pending_requests() {
+    let mut f = Fixture::new();
+    f.insert("task", "t", json!({"work":{},"inputs":{}}));
+    for id in ["one", "two", "private"] {
+        f.insert("run", id, json!({"id":id,"task":"t","error":"sample"}));
+    }
+    let file = f.root.join("policy.json");
+    let effect = |id: &str, decision: &str| json!({"operation":"log","scope":[id,"agent"],"details":{},"decision":decision});
+    fs::write(&file,json!({"default":"unavailable","effects":[effect("one","ask"),effect("two","ask"),effect("private","deny")]}).to_string()).unwrap();
+    let issued = f.call(&[
+        "permission",
+        "begin",
+        "--task",
+        "t",
+        "--file",
+        file.to_str().unwrap(),
+    ]);
+    f.turn = Some(issued["turn"].as_str().unwrap().into());
+    let ask = |id| {
+        f.call(&["log", "--task", "t", id])["request_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let one = ask("one");
+    let two = ask("two");
+    let change = |req| {
+        f.run(&[
+            "permission",
+            "effect",
+            "--task",
+            "t",
+            "--request-id",
+            req,
+            "--decision",
+            "allow",
+        ])
+    };
+    assert!(change(&one).status.success());
+    assert!(!change(&two).status.success());
+    assert_eq!(f.call(&["permission", "pending", "--task", "t"]), json!([]));
+    assert!(f.run(&["log", "--task", "t", "one"]).status.success());
+    assert!(!f.run(&["log", "--task", "t", "private"]).status.success());
+    assert_ne!(ask("two"), two);
+}

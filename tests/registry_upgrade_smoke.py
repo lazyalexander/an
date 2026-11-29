@@ -1,45 +1,56 @@
-"""Issue a grant with the former runtime, then consume it with the Rust binary."""
+"""Open historical registry rows and exercise the shipped CLI across restarts."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
-import sys
 import tempfile
+
+
+def seed(db, destination):
+    # Captured from the retired runtime. Only the disposable export path and
+    # the legacy grant key that covers it need relocating.
+    rows = json.loads(Path(__file__).with_name("fixtures").joinpath("legacy-export.json").read_text())
+    db.execute("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")
+    for kind, key, body in rows:
+        if kind == "request":
+            def scope_key():
+                fields = [body[name] for name in ("revisions", "task", "operation", "scope")]
+                return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+            assert body["scope_key"] == scope_key()
+            body["scope"][-1] = str(destination)
+            body["scope_key"] = scope_key()
+        db.execute("INSERT INTO objects VALUES(?,?,?)", (kind, key, json.dumps(body, sort_keys=True)))
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["AN_HOME"] = tmp
-        sys.path.insert(0, str(Path(__file__).resolve().parent / "reference"))
-        import kernel
-        import permissions
+        registry = Path(tmp) / "registry.sqlite3"
+        destination = Path(tmp).resolve() / "交付"
+        with sqlite3.connect(registry) as db:
+            seed(db, destination)
 
-        with kernel.connect() as db:
-            task = kernel.task_new(db, [], [], {})
-            rev = kernel.revision(db, {"报告.txt": kernel.blob(b"previous revision")})
-            run = kernel.uid()
-            kernel.put(db, "run", run, {"id": run, "task": task, "status": "delivered",
-                                        "output": rev, "spool": "example"})
-        with kernel.connect() as db:
-            turn = permissions.control(db, task, "begin", None, None)["turn"]
-        os.environ["AN_TURN"] = turn
-        destination = str(Path(tmp).resolve() / "交付")
-        with kernel.connect() as db:
-            req = permissions.gate(db, task, "export", [run, rev, destination], {},
-                                   flow=["export","example",destination])["request_id"]
-        def cli(*args, check=True):
-            return subprocess.run(["target/debug/an", *args], check=check, capture_output=True,
-                                  text=True, env={**os.environ, "AN_PYTHON": "/missing"})
-        assert json.loads(cli("permission","pending","--task",task).stdout)[0]["id"] == req
-        cli("permission","decide","--task",task,"--request-id",req,"--decision","once")
-        receipt = json.loads(cli("export","--request-id",req,run,destination).stdout)
-        assert (Path(destination)/"报告.txt").read_bytes() == b"previous revision"
-        with kernel.connect() as db:
-            assert kernel.get(db, "request", req)["state"] == "used"
-        Path(destination).rename(str(destination) + "-saved")
-        assert json.loads(cli("export","--request-id",req,run,destination).stdout) == receipt
-        assert not Path(destination).exists()
+        def cli(*args):
+            env = {**os.environ, "AN_HOME": tmp, "AN_TURN": "legacy-turn", "AN_PYTHON": "/missing"}
+            return json.loads(subprocess.check_output(["target/debug/an", *args], env=env, text=True))
+
+        req = "legacy-request"
+        assert cli("permission", "pending", "--task", "legacy-task")[0]["id"] == req
+        cli("permission", "decide", "--task", "legacy-task", "--request-id", req, "--decision", "once")
+        export = ["export", "--request-id", req, "legacy-run", str(destination)]
+        receipt = cli(*export)
+        assert (destination / "报告.txt").read_bytes() == b"previous revision"
+        with sqlite3.connect(registry) as db:
+            state, = db.execute("SELECT json_extract(body,'$.state') FROM objects WHERE kind='request' AND id=?", (req,)).fetchone()
+            assert state == "used"
+        destination.rename(destination.with_suffix(".saved"))
+        assert cli(*export) == receipt
+        assert not destination.exists()
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run acceptance with assertions enabled")
     main()
