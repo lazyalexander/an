@@ -31,4 +31,4 @@ The earlier Studio-centered proposal remains in [repository history](https://git
 | Revision collection | [Retention queries](../src/provenance/retention.rs) and [collector](../src/store/gc.rs) | Keep reachable material and evidence, including evidence visible through active grants. |
 | A graph node kind | [Admission](../src/graph/admission.rs) and [scheduler](../src/graph/scheduler.rs) | Validate before recording the graph revision. Commit permission consumption together with its result. |
 
-Run the architecture test after changing module boundaries. Its [TOML contract](../architecture.toml) covers the domain dependencies, CLI and MCP entry points, inbox storage access, and collector boundary.
+Run the architecture test after changing module boundaries. Its [TOML contract](../architecture.toml) covers the domain dependencies, CLI and MCP entry points, inbox storage access, the grant record adapter for authentication and snapshot delegation, and the collector boundary.
