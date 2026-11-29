@@ -17,7 +17,7 @@ The [container engine design (中文)](container-engine.zh-CN.md) describes the 
 
 ## Implementation order
 
-The [backend roadmap](backend-roadmap.zh-CN.md) owns the development sequence. The [capability inventory](../capabilities.toml) records supported scope, gaps, executable checks and versioned verification evidence. The eight designs above explain the contracts.
+The [backend roadmap](backend-roadmap.zh-CN.md) owns the development sequence. The [capability inventory](../capabilities.toml) records supported scope, gaps, executable checks and a link to the latest baseline report. Reports under docs/baselines retain the results for each tested revision. The eight designs above explain the contracts.
 
 The earlier Studio-centered proposal remains in [repository history](https://github.com/lazyalexander/an/blob/d7572d2/docs/architecture.md). The [Studio protocol](graph-studio.md) documents the existing integration. Domain workflows and their rendering choices belong in the example spools.
 

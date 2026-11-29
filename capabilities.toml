@@ -1,5 +1,6 @@
 schema_version = 1
-baseline_commit = "d0c95076ed268d4731f9ab90122037c77d9c31ef"
+baseline_commit = "3652b3ef21eb3b57a8b56aaff7e610038375425a"
+latest_report = "docs/baselines/2026-11-30-3652b3e.md"
 reviewed_on = "2026-11-30"
 # scoped means implemented within the stated scope; it does not imply a current test pass.
 
@@ -192,20 +193,6 @@ scope = "已有来源、影响、历史和收件箱查询 benchmark。"
 gap = "需补真实 CLI/MCP、磁盘数据库、调度耗时及机器可读基线。"
 checks = ["projections-bench", "inbox-bench"]
 design = "docs/architecture.md"
-
-[[evidence]]
-check = "rust"
-commit = "d0c95076ed268d4731f9ab90122037c77d9c31ef"
-result = "passed"
-origin = "previous session verification"
-detail = "82 passed, 1 ignored; includes architecture checks."
-
-[[evidence]]
-check = "workspace"
-commit = "d0c95076ed268d4731f9ab90122037c77d9c31ef"
-result = "passed"
-origin = "pre-commit acceptance of the implementation subsequently committed as d0c9507"
-detail = "Apple Container and headless MCP; receipt attribution, frozen queries and live revocation."
 
 [[checks]]
 id = "runtime-pressure"
