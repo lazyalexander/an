@@ -1,7 +1,7 @@
 schema_version = 2
-baseline_commit = "bb60eee5efcff4f8eb56cae61db63b38a999c18b"
-baseline_worktree = false
-latest_report = "docs/baselines/2026-11-30-stage-six-v1.md"
+baseline_commit = "c44cc3d5a49f1d01c398b0128c5f2d6e52453e8f"
+baseline_worktree = true
+latest_report = "docs/baselines/2026-11-30-stage-seven-headless.md"
 reviewed_on = "2026-11-30"
 # requires contains machine-readable prerequisites; see docs/acceptance.zh-CN.md.
 # scoped means implemented within the stated scope; it does not imply a current test pass.
@@ -166,11 +166,11 @@ design = "docs/material-permissions.zh-CN.md"
 [[capabilities]]
 id = "harness-recovery"
 stage = 7
-status = "partial"
+status = "scoped"
 title = "MCP 接入与综合接续"
-scope = "任务级 MCP、图提交重放与工作区收件已有基础。"
-gap = "设计七的两次退出、换进程接续等场景需要统一端到端验收。"
-checks = ["provenance", "workspace"]
+scope = "确定性子进程通过 MCP 重放提交、补读离线答复和唯一交回；下游未知结果重连不重放。"
+gap = "真实 harness 集成与 shell 宿主隔离未验收；控制器恢复和多文件提供采用独立场景证据。"
+checks = ["harness-recovery", "provenance", "workspace", "reviews"]
 design = "docs/agent-access.zh-CN.md"
 
 [[capabilities]]
