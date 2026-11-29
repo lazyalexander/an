@@ -137,6 +137,7 @@ pub fn wait(
     instance: &str,
     run: &str,
     mut lock: File,
+    check_authority: impl Fn(&Connection) -> Result<()>,
 ) -> Result<Option<File>> {
     loop {
         let i = crate::store::get(db, "instance", instance)?;
@@ -145,6 +146,7 @@ pub fn wait(
         }
         let limit = crate::config::load()?.limit("max_concurrent_runs");
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        check_authority(&tx)?;
         let ready = claim(&tx, run, limit, worker_alive)
             .context("Checking container execution capacity")?;
         tx.commit()?;

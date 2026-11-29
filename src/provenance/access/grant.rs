@@ -19,6 +19,15 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     ensure!(epoch.is_string(), "Target turn inactive");
     let rights: Vec<Right> = serde_json::from_value(args["rights"].clone())?;
     ensure!(!rights.is_empty(), "Empty grant");
+    if rights
+        .iter()
+        .any(|r| matches!(r, Right::ProvideReview { .. }))
+    {
+        ensure!(
+            rights.len() == 1 && workspace.is_string() && target == actor.task,
+            "Expected one task-local review authorization"
+        );
+    }
     for right in &rights {
         ensure!(
             !matches!(right, Right::Release { .. }) || target == actor.task,
@@ -86,7 +95,18 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             return Ok(request);
         }
     }
+    let mut review_parent = None;
     if let [Right::SubmitReview { source }] = rights.as_slice() {
+        if let Some(attempt) =
+            crate::provenance::block_registration(db, target, source)?.and_then(|r| r.attempt)
+        {
+            if let Some(parent) = crate::store::find(db, "run", &attempt)?
+                .and_then(|r| r.get("review_grant").cloned())
+            {
+                crate::workspace::follow_up::active_grant(db, target, &parent)?;
+                review_parent = Some(parent);
+            }
+        }
         if let Some(pending) =
             crate::workspace::inbox::authorize(db, actor, source, args["request_id"].as_str())?
         {
@@ -177,6 +197,9 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         record["mandate_owner"] = rule["owner"].clone();
         record["mandate_standard"] = rule["terms"]["standard"].clone();
     }
+    if let Some(parent) = review_parent {
+        record["review_parent"] = parent;
+    }
     put(db, "provenance_grant", &id, &record)?;
     put(db, "provenance_key", &hash(secret.as_bytes()), &json!(id))?;
     Ok(json!({"grant":id,"token":secret}))
@@ -187,7 +210,10 @@ pub fn revoke(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     let id = args["grant"].as_str().context("Expected grant")?;
     let mut record = get(db, "provenance_grant", id)?;
     ensure!(record["issuer"] == actor.id, "Outside authority");
-    record["active"] = json!(false);
+    if record["active"] == true {
+        record["revoked_at"] = json!(crate::store::unix_seconds()?);
+        record["active"] = json!(false);
+    }
     put(db, "provenance_grant", id, &record)?;
     Ok(json!({"grant":id,"active":false}))
 }

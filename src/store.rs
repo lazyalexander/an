@@ -91,6 +91,11 @@ pub fn canonical(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
+pub(crate) fn unix_seconds() -> Result<f64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs_f64())
+}
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

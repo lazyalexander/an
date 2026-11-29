@@ -33,6 +33,10 @@ pub(super) fn append_nodes(
         );
     }
     for node in additions {
+        ensure!(
+            driver.is_none() || node.get("review_grant").is_none(),
+            "Bound review requires controller submission"
+        );
         crate::workspace::follow_up::check(db, task, node, None)?;
         if node.get("await_decision").is_some() {
             ensure!(

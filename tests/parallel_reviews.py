@@ -134,9 +134,107 @@ def parallel_reviews(host, workspace, template, refs, lines, policy, routes):
     completed.append(
         record_review(host, name, state, refs[1], lines[1], template["follow_up"])
     )
+    revocation_cases(host, workspace, nodes[0], refs[0], lines[0], policy, routes)
     inbox = [item["receipt"] for item in host.provenance("inbox")["items"]]
     assert all(inbox.count(receipt) == 1 for receipt in completed)
     assert host.call("status", "--task", host.task, previous)["status"] == "cancelled"
+
+
+def revocation_cases(host, workspace, template, ref, text, policy, routes):
+    nodes = [
+        {**template, "id": "revoke-" + phase} for phase in ("before", "during", "after")
+    ]
+    routes.extend(
+        ["submit_review", endpoint(n["id"], "finding"), workspace] for n in nodes
+    )
+    policy.write_text(json.dumps(routes))
+    host.call("workspace", "policy", "set", workspace, "--file", policy)
+    config = Path(host.env["AN_HOME"]) / "config.json"
+    settings = json.loads(config.read_text()) if config.exists() else {}
+    config.write_text(json.dumps({**settings, "max_concurrent_runs": 1}))
+    for node in nodes:
+        right = {
+            "right": "provide_review",
+            "node": node["id"],
+            "follow_up": node["follow_up"],
+            "review_blocks": node["review_blocks"],
+        }
+        node["review_grant"] = host.provenance(
+            "grant", target=host.task, rights=[right]
+        )["grant"]
+    before, during, after = nodes
+    host.submit("during", [during])
+    ((attempt, directory),) = wait_ready(host, [during])
+    host.submit("before", [before])
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        state = host.graph("state")["activity"][before["id"]]
+        for request in host.graph("requests"):
+            host.approve(request["id"])
+        if (
+            state.get("run")
+            and host.call("status", "--task", host.task, state["run"])
+            .get("waiting", {})
+            .get("reason")
+            == "execution_capacity"
+        ):
+            break
+        time.sleep(0.2)
+    else:
+        raise TimeoutError("queued review")
+    for node in (before, during):
+        host.provenance("revoke", grant=node["review_grant"])
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        failed = host.graph("state")["activity"][before["id"]]
+        if failed["status"] == "failed":
+            break
+        time.sleep(0.2)
+    assert "Inactive delegation" in failed["error"]
+    assert "review_provision" not in read_record(host, "run", failed["id"])
+    assert read_record(host, "instance", failed["instance"])["status"] == "unloaded"
+    registry = Path(host.env["AN_HOME"]) / "registry.sqlite3"
+    with sqlite3.connect(registry.as_uri() + "?mode=ro", uri=True) as db:
+        tickets = dict(db.execute("SELECT run, admitted FROM execution_queue"))
+    assert tickets.get(attempt) == 1 and failed["id"] not in tickets
+    release(directory)
+    done = host.wait(during["id"])
+    provision = read_record(host, "run", attempt)["review_provision"]
+    assert provision["status"] == "provided" and provision["inputs"]["minutes"][
+        "blocks"
+    ] == [ref]
+    revoked_at = read_record(host, "provenance_grant", during["review_grant"])[
+        "revoked_at"
+    ]
+    assert isinstance(revoked_at, float) and provision["provided_at"] <= revoked_at
+    block = register_report(host, during["id"], done, ref, text)
+    host.provenance(
+        "grant",
+        target=host.task,
+        rights=[{"right": "submit_review", "source": block}],
+        denied="Inactive delegation",
+    )
+    host.submit("after", [after])
+    ((_, directory),) = wait_ready(host, [after])
+    release(directory)
+    state = host.wait(after["id"])
+    block = register_report(host, after["id"], state, ref, text)
+    grant = host.provenance(
+        "grant", target=host.task, rights=[{"right": "submit_review", "source": block}]
+    )
+    receipt = hand_in(host, grant["token"], after["id"], block)
+    assert receipt["review_grant"] == after["review_grant"]
+    host.provenance("revoke", grant=after["review_grant"])
+    host.provenance(
+        "submit-review",
+        token=grant["token"],
+        source=block,
+        idempotency_key=after["id"],
+        denied="Inactive delegation",
+    )
+    receipts = [i["receipt"] for i in host.provenance("inbox")["items"]]
+    assert receipts.count(receipt) == 1
+    assert not any(r["attempt"] in (attempt, failed["id"]) for r in receipts)
 
 
 def wait_ready(host, nodes):
@@ -194,7 +292,7 @@ def hand_in(host, token, name, block):
         client.close()
 
 
-def record_review(host, name, state, ref, text, original):
+def register_report(host, name, state, ref, text):
     material = output(name, state, "report.txt")
     host.provenance("admit-material", material=material)
     host.provenance(
@@ -211,7 +309,11 @@ def record_review(host, name, state, ref, text, original):
             )
         ],
     )
-    block = endpoint(name, "finding")
+    return endpoint(name, "finding")
+
+
+def record_review(host, name, state, ref, text, original):
+    block = register_report(host, name, state, ref, text)
     grant = host.provenance(
         "grant",
         target=host.task,

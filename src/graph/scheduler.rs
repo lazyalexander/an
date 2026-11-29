@@ -248,6 +248,9 @@ fn step(
         state["requests"] = json!({});
         state["authority"] = stamp.clone();
     }
+    if node.get("review_grant").is_some() && find(db, "run", field(state, "id")?)?.is_some() {
+        return run::schedule(db, task, graph, node, bound, state, lock);
+    }
     crate::workspace::follow_up::check(db, task, node, Some(bound))?;
     let projected;
     let bound = if let Some(selection) = node.get("review_blocks") {

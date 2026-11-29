@@ -103,7 +103,20 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
         purpose: "review",
         status: "pending",
     };
-    let receipt = serde_json::to_value(receipt)?;
+    let mut receipt = serde_json::to_value(receipt)?;
+    if let Some(attempt) = receipt["attempt"].as_str() {
+        let run = find(db, "run", attempt)?.unwrap_or(Value::Null);
+        if let Some(parent) = run.get("review_grant") {
+            let authority = super::follow_up::active_grant(db, &actor.task, parent)?;
+            super::follow_up::check_provision(&authority, &run["review_provision"]["inputs"])?;
+            ensure!(
+                get(db, "provenance_grant", grant)?["review_parent"] == *parent
+                    && run["review_provision"]["status"] == "provided",
+                "Review hand-in requires the provision grant"
+            );
+            receipt["review_grant"] = parent.clone();
+        }
+    }
     db.execute(
         "INSERT INTO pv_inbox(workspace,receipt,artifact,version,block,metadata)
          VALUES(?,?,?,?,?,?)",

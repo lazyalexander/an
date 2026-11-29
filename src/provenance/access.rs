@@ -34,6 +34,11 @@ pub enum Right {
     InspectSnapshot {
         snapshot: String,
     },
+    ProvideReview {
+        node: String,
+        follow_up: String,
+        review_blocks: std::collections::BTreeMap<String, Vec<BlockRef>>,
+    },
     ReadInbox,
     ReviewInbox,
     SubmitReview {
@@ -70,7 +75,7 @@ pub fn scoped() -> bool {
     std::env::var_os("AN_PROVENANCE_TOKEN").is_some()
 }
 
-pub(super) fn require_active_grant(db: &Connection, task: &str, record: &Value) -> Result<()> {
+pub(crate) fn require_active_grant(db: &Connection, task: &str, record: &Value) -> Result<()> {
     ensure!(
         record["active"] == true
             && record["target"] == task
@@ -82,6 +87,9 @@ pub(super) fn require_active_grant(db: &Connection, task: &str, record: &Value) 
             )? == record["source_scope"],
         "Inactive delegation"
     );
+    if let Some(parent) = record.get("review_parent") {
+        crate::workspace::follow_up::active_grant(db, task, parent)?;
+    }
     if let Some(reference) = record.get("mandate") {
         crate::workspace::mandate::current(db, task, &serde_json::from_value(reference.clone())?)?;
     }
@@ -150,6 +158,17 @@ impl Actor {
             Right::InspectSnapshot { snapshot } => {
                 Ok(find(db, "execution_snapshot", snapshot)?
                     .is_some_and(|v| v["task"] == self.task))
+            }
+            Right::ProvideReview { review_blocks, .. } => {
+                for block in review_blocks.values().flatten() {
+                    if !self.owns(db, &block.artifact)?
+                        || super::block_registration(db, &self.task, block)?.is_none()
+                    {
+                        return Ok(false);
+                    }
+                }
+                Ok(!review_blocks.is_empty()
+                    && review_blocks.values().all(|blocks| !blocks.is_empty()))
             }
             Right::ReadInbox | Right::ReviewInbox => super::inbox::is_primary(db, &self.task),
             Right::SubmitReview { source } => self.owns(db, &source.artifact),

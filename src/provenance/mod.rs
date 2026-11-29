@@ -27,7 +27,7 @@ use crate::{
     instances,
     store::{canonical, connect, hash},
 };
-pub(crate) use access::scoped;
+pub(crate) use access::{require_active_grant, scoped};
 pub(crate) use access::{Actor, Right};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};

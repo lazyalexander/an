@@ -86,7 +86,7 @@ pub(super) fn schedule(
         db,
         task,
         "run",
-        &json!({"instance":instance["id"],"argv":node["argv"],"outputs":node["outputs"],"inputs":inputs,"input_requests":state["requests"],"_graph_bindings":private,"_graph_sources":node["inputs"],"_graph_run":attempt}),
+        &json!({"instance":instance["id"],"argv":node["argv"],"outputs":node["outputs"],"inputs":inputs,"input_requests":state["requests"],"_graph_bindings":private,"_graph_sources":node["inputs"],"_graph_run":attempt,"_review_grant":node["review_grant"]}),
         lock,
     )?;
     if let Some(request) = result["request_id"].as_str() {

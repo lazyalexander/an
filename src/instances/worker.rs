@@ -97,7 +97,13 @@ impl WorkerRun<'_> {
         log_limit: u64,
     ) -> Result<Option<(std::process::Child, File)>> {
         let task_lock = if self.run["capacity_managed"] == true {
-            let Some(lock) = capacity::wait(db, self.task, self.instance, self.id, worker_lock)?
+            let Some(lock) =
+                capacity::wait(db, self.task, self.instance, self.id, worker_lock, |tx| {
+                    if let Some(parent) = self.run.get("review_grant") {
+                        crate::workspace::follow_up::active_grant(tx, self.task, parent)?;
+                    }
+                    Ok(())
+                })?
             else {
                 return Ok(None);
             };
@@ -146,6 +152,25 @@ impl WorkerRun<'_> {
         {
             bridge_artifact(&tx, self.task, &t, source)?;
         }
+        let tx = if let Some(parent) = self.run.get("review_grant") {
+            let grant = crate::workspace::follow_up::active_grant(&tx, self.task, parent)?;
+            crate::workspace::follow_up::check_provision(&grant, &self.run["bound_inputs"])?;
+            self.run["review_provision"] = json!({"status":"unknown","grant":parent,"attempt":self.id,"inputs":self.run["bound_inputs"]});
+            save(&tx, "run", &self.run)?;
+            tx.commit()?;
+            db.transaction_with_behavior(TransactionBehavior::Immediate)?
+        } else {
+            tx
+        };
+        if let Some(parent) = self.run.get("review_grant") {
+            if let Err(error) = crate::workspace::follow_up::active_grant(&tx, self.task, parent) {
+                self.run
+                    .as_object_mut()
+                    .context("Invalid run")?
+                    .remove("review_provision");
+                return Err(error);
+            }
+        }
         artifacts::stage(&directory.join("output"), &json!({}), true)?;
         artifacts::stage(
             &directory.join("input"),
@@ -162,7 +187,16 @@ impl WorkerRun<'_> {
                 inputs,
             )?;
         }
-        tx.commit()?;
+        if self.run.get("review_grant").is_some() {
+            let mut provided = self.run.clone();
+            provided["review_provision"]["status"] = json!("provided");
+            provided["review_provision"]["provided_at"] = json!(crate::store::unix_seconds()?);
+            save(&tx, "run", &provided)?;
+            tx.commit()?;
+            self.run = provided;
+        } else {
+            tx.commit()?;
+        }
         artifacts::stage(
             &directory.join("work"),
             &get(db, "revision", string(&self.run, "work")?)?,

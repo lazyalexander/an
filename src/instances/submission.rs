@@ -214,6 +214,9 @@ pub(super) fn submit(
         put(&tx, "handoff", key, &used)?;
     }
     if args["_graph_run"].is_string() {
+        if let Some(parent) = args["_review_grant"].as_str() {
+            r["review_grant"] = json!(parent);
+        }
         r["graph_bindings"] = args["_graph_bindings"].clone();
         let digest = spool.rsplit_once('@').context("Invalid admitted image")?.1;
         let image = get(&tx, "admission", digest)?;
