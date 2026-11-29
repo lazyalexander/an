@@ -46,9 +46,11 @@ impl Operation {
             FreezeExecution | HandoffBlock | NotifyCorrection | Grant | Revoke | AdmitMaterial
             | Freeze | ReopenEvidence => false,
             DelegateSnapshot | Commit | Decide => delegated,
-            ReadExecution | SearchExecution | SourcesExecution | Inbox | ReviewInbox | SubmitReview | Corrections | Notifications
-            | TakeNotification | AckNotification | Release | RequestReview | ReadReview
-            | Sources | Impact | ReadEvidence | History => true,
+            ReadExecution | SearchExecution | SourcesExecution | Inbox | ReviewInbox
+            | SubmitReview | Corrections | Notifications | TakeNotification | AckNotification
+            | Release | RequestReview | ReadReview | Sources | Impact | ReadEvidence | History => {
+                true
+            }
         };
         ensure!(allowed, "Controller CLI required");
         Ok(())

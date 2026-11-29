@@ -88,6 +88,14 @@ def check():
     verify(private_table.search((ROOT / inbox["negative_fixture"]).read_text()), "private SQL fixture escaped")
     gc = (ROOT / spec["retention"]["consumer"]).read_text()
     verify(api["storage_prefix"] not in gc, "GC must use the provenance retention API")
+    grants = spec["grant_storage"]
+    storage_literal = '"' + grants["storage_kind"] + '"'
+    for source in grants["sources"]:
+        verify(storage_literal not in (ROOT / source).read_text(),
+               f"{source}: use the grant record adapter")
+    verify(storage_literal in (ROOT / grants["adapter"]).read_text(), "grant adapter missing storage")
+    verify(storage_literal in (ROOT / grants["negative_fixture"]).read_text(),
+           "direct grant storage fixture escaped")
     core = spec["core"]
     for file in (ROOT / core["root"]).rglob("*.rs"):
         imports = re.findall(

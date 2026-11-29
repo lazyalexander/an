@@ -23,3 +23,9 @@ negative_fixture = "tests/fixtures/inbox-private-table.sql"
 
 [retention]
 consumer = "src/store/gc.rs"
+
+[grant_storage]
+sources = ["src/provenance/access.rs", "src/provenance/access/grant.rs", "src/provenance/snapshot.rs"]
+adapter = "src/provenance/access/record.rs"
+storage_kind = "provenance_grant"
+negative_fixture = "tests/fixtures/grant-direct-store.rs"

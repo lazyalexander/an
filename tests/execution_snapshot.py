@@ -63,6 +63,11 @@ def check_snapshot(worker, primary, role, source, receipt_text):
             reads = db.execute("SELECT body FROM objects WHERE kind='snapshot_read' AND json_extract(body,'$.grant')=?",
                                (child["grant"],)).fetchall()
             receipt, = [json.loads(row[0]) for row in reads]
+            assert receipt["schema_version"] == 2
+            assert receipt["status"] == "response_prepared"
+            assert receipt["operation"] == "read" and receipt["representation"] == "text"
+            assert receipt["returned_blocks"] == [source]
+            assert "provided_at" not in receipt
             assert receipt["actor"] == "agent:" + child["grant"]
             assert receipt["snapshot"] == ref["snapshot"] and receipt["task"] == worker.task
         queries = [
@@ -81,6 +86,17 @@ def check_snapshot(worker, primary, role, source, receipt_text):
         assert before[0]["text"] == receipt_text
         assert before[1:] == [{"blocks": [source]}, {"blocks": []}, {"blocks": []},
                               {"blocks": [source], "edges": []}]
+        with sqlite3.connect(worker.env["AN_HOME"] + "/registry.sqlite3") as db:
+            rows = db.execute("SELECT body FROM objects WHERE kind='snapshot_read' AND json_extract(body,'$.grant')=?",
+                              (child["grant"],)).fetchall()
+            audit = [json.loads(row[0]) for row in rows]
+            searches = [row for row in audit if row["operation"] == "search"]
+            assert len(searches) == 3
+            assert sum(row["returned_blocks"] == [] for row in searches) == 2
+            assert all(row["representation"] == "references" for row in searches)
+            assert all("query" not in row and "text" not in row for row in audit)
+            sources = [row for row in audit if row["operation"] == "sources"]
+            assert len(sources) == 1 and sources[0]["returned_blocks"] == [source]
         worker.submit("snapshot-visibility", [delivery("new-review")], retry=["inspect"])
         assert worker.graph("state")["activity"]["inspect"]["id"] != attempt["id"]
         assert responses() == before

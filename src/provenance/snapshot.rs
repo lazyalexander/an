@@ -106,7 +106,16 @@ pub(super) fn authorize(
 
 pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     let Lookup { snapshot } = serde_json::from_value(args.clone())?;
-    authorized_view(db, actor, snapshot)
+    let view = authorized_view(db, actor, snapshot)?;
+    record_response(
+        db,
+        actor,
+        &args["snapshot"],
+        "read",
+        "text",
+        json!([view["source"]]),
+    )?;
+    Ok(view)
 }
 
 #[derive(Deserialize)]
@@ -126,11 +135,29 @@ pub(super) fn search(db: &Connection, actor: &Actor, args: &Value) -> Result<Val
         .then_some(&view["source"])
         .into_iter()
         .collect();
-    Ok(json!({"blocks":hits}))
+    let result = json!({"blocks":hits});
+    record_response(
+        db,
+        actor,
+        &args["snapshot"],
+        "search",
+        "references",
+        result["blocks"].clone(),
+    )?;
+    Ok(result)
 }
 
 pub(super) fn sources(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
-    let view = read(db, actor, args)?;
+    let Lookup { snapshot } = serde_json::from_value(args.clone())?;
+    let view = authorized_view(db, actor, snapshot)?;
+    record_response(
+        db,
+        actor,
+        &args["snapshot"],
+        "sources",
+        "references",
+        json!([view["source"]]),
+    )?;
     // A single-block projection contains the root and no frozen edges.
     Ok(json!({"blocks":[view["source"]],"edges":[]}))
 }
@@ -143,18 +170,31 @@ fn authorized_view(db: &Connection, actor: &Actor, snapshot: String) -> Result<V
         },
     )?;
     let view = get(db, "execution_snapshot", &snapshot)?;
+    Ok(view)
+}
+
+fn record_response(
+    db: &Connection,
+    actor: &Actor,
+    snapshot: &Value,
+    operation: &str,
+    representation: &str,
+    blocks: Value,
+) -> Result<()> {
     if let Some(grant) = &actor.grant {
         put(
             db,
             "snapshot_read",
             &crate::store::uid(),
             &json!({
+                "schema_version":2, "status":"response_prepared",
                 "actor":actor.id,"grant":grant,"task":actor.task,"snapshot":snapshot,
-                "provided_at":crate::store::unix_seconds()?
+                "operation":operation,"representation":representation,"returned_blocks":blocks,
+                "recorded_at":crate::store::unix_seconds()?
             }),
         )?;
     }
-    Ok(view)
+    Ok(())
 }
 
 pub(super) fn delegate(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
@@ -163,19 +203,45 @@ pub(super) fn delegate(db: &Connection, actor: &Actor, args: &Value) -> Result<V
         .grant
         .as_ref()
         .context("Snapshot delegation required")?;
-    let parent = get(db, "provenance_grant", parent_id)?;
+    let parent = super::access::record::GrantRecord::load(db, parent_id)?;
     ensure!(
-        parent["delegate_snapshot"] == true,
+        parent.delegate_snapshot == Some(true),
         "Snapshot delegation required"
     );
     actor.require(db, Right::InspectSnapshot { snapshot })?;
     let id = crate::store::uid();
     let token = crate::store::uid();
     let child = json!({"id":id,"issuer":actor.id,"snapshot_parent":parent_id,
-        "task":actor.task,"target":actor.task,"epoch":parent["epoch"],
-        "source_scope":parent["source_scope"],"target_scope":parent["target_scope"],
-        "rights":parent["rights"],"active":true});
-    put(db, "provenance_grant", &id, &child)?;
+        "task":actor.task,"target":actor.task,"epoch":parent.epoch,
+        "source_scope":parent.source_scope,"target_scope":parent.target_scope,
+        "rights":parent.rights,"active":true});
+    super::access::record::GrantRecord::parse(&child)?.save(db, &id)?;
     put(db, "provenance_key", &hash(token.as_bytes()), &json!(id))?;
     Ok(json!({"grant":id,"token":token}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_audit_is_transactional_and_keeps_legacy_records() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        let legacy = json!({"snapshot":"old","provided_at":1});
+        put(&db, "snapshot_read", "legacy", &legacy)?;
+        let mut actor = super::super::access::test_controller("t");
+        actor.grant = Some("reader".into());
+        let tx = db.transaction()?;
+        record_response(&tx, &actor, &json!("s"), "search", "references", json!([]))?;
+        tx.rollback()?;
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM objects WHERE kind='snapshot_read'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 1);
+        assert_eq!(get(&db, "snapshot_read", "legacy")?, legacy);
+        Ok(())
+    }
 }
