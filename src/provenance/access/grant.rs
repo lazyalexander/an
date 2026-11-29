@@ -28,6 +28,21 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             "Expected one task-local review authorization"
         );
     }
+    let delegable = args
+        .get("delegate_snapshot")
+        .map(|value| {
+            value
+                .as_bool()
+                .context("Expected boolean delegate_snapshot")
+        })
+        .transpose()?
+        .unwrap_or(false);
+    ensure!(
+        !delegable
+            || (actor.task == target
+                && matches!(rights.as_slice(), [Right::InspectSnapshot { .. }])),
+        "Delegation requires a same-task snapshot"
+    );
     for right in &rights {
         ensure!(
             !matches!(right, Right::Release { .. }) || target == actor.task,
@@ -90,6 +105,7 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             actor,
             id,
             target,
+            delegable,
             args["request_id"].as_str(),
         )? {
             return Ok(request);
@@ -224,7 +240,7 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         "id":id, "issuer":actor.id, "task":actor.task, "target":target, "epoch":epoch,
         "target_scope":permission::delegation_scope(db,target)?,
         "source_scope":permission::delegation_scope(db,&actor.task)?,
-        "rights":rights, "active":true
+        "delegate_snapshot":delegable, "rights":rights, "active":true
     });
     if let Some((reference, rule)) = authority {
         record["mandate"] = json!(reference);
@@ -254,7 +270,15 @@ pub fn revoke(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     actor.controller()?;
     let id = args["grant"].as_str().context("Expected grant")?;
     let mut record = get(db, "provenance_grant", id)?;
-    ensure!(record["issuer"] == actor.id, "Outside authority");
+    let authority = match record.get("snapshot_parent") {
+        Some(parent) => {
+            let parent_id = parent.as_str().context("Invalid snapshot parent")?;
+            let parent = get(db, "provenance_grant", parent_id)?;
+            parent["issuer"] == actor.id && parent["task"] == actor.task
+        }
+        None => record["issuer"] == actor.id,
+    };
+    ensure!(authority, "Outside authority");
     if record["active"] == true {
         record["revoked_at"] = json!(crate::store::unix_seconds()?);
         record["active"] = json!(false);

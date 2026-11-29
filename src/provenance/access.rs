@@ -100,6 +100,20 @@ pub(crate) fn require_active_grant(db: &Connection, task: &str, record: &Value) 
             )? == record["source_scope"],
         "Inactive delegation"
     );
+    if let Some(parent) = record.get("snapshot_parent") {
+        let parent = get(
+            db,
+            "provenance_grant",
+            parent.as_str().context("Invalid snapshot parent")?,
+        )?;
+        ensure!(
+            parent["delegate_snapshot"] == true
+                && parent.get("snapshot_parent").is_none()
+                && parent["rights"] == record["rights"],
+            "Inactive delegation"
+        );
+        require_active_grant(db, task, &parent)?;
+    }
     if let Some(parent) = record.get("review_parent") {
         crate::workspace::follow_up::active_grant(db, task, parent)?;
     }

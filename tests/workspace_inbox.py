@@ -34,6 +34,7 @@ def exercise(worker, primary):
                 ["input", "minutes.json", image],
                 ["preview", image, "provenance"],
                 ["inspect_block", source, primary.task],
+                ["inspect_block", source, worker.task],
                 ["submit_review", source, workspace],
                 ["submit_review", endpoint("inspection-report", "quotation"), workspace],
                 ["submit_review", endpoint("schedule", "proposal", 2), workspace],

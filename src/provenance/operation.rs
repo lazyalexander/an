@@ -4,6 +4,7 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Operation {
+    DelegateSnapshot,
     ReadExecution,
     FreezeExecution,
     Inbox,
@@ -42,7 +43,7 @@ impl Operation {
         let allowed = match self {
             FreezeExecution | HandoffBlock | NotifyCorrection | Grant | Revoke | AdmitMaterial
             | Freeze | ReopenEvidence => false,
-            Commit | Decide => delegated,
+            DelegateSnapshot | Commit | Decide => delegated,
             ReadExecution | Inbox | ReviewInbox | SubmitReview | Corrections | Notifications
             | TakeNotification | AckNotification | Release | RequestReview | ReadReview
             | Sources | Impact | ReadEvidence | History => true,
@@ -60,7 +61,7 @@ mod tests {
     fn existing_mcp_channels_keep_their_operation_sets() {
         for (names, ordinary, scoped) in [
             ("freeze-execution handoff-block notify-correction grant revoke admit-material freeze reopen-evidence", false, false),
-            ("commit decide", false, true),
+            ("delegate-snapshot commit decide", false, true),
             ("read-execution inbox review-inbox submit-review corrections notifications take-notification ack-notification release request-review read-review sources impact read-evidence history", true, true),
         ] {
             for name in names.split_whitespace() {

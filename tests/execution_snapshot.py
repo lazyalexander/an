@@ -1,4 +1,7 @@
 """Exercise a scoped snapshot on the workspace inbox case's registered material."""
+import json
+import sqlite3
+
 from mcp_client import Mcp
 from provenance_host import ROOT, content, version
 
@@ -25,6 +28,59 @@ def check_snapshot(worker, primary, role, source, receipt_text):
 
     private = worker.provenance("freeze-execution", **{**selection, "source": {**source, "block": "internal"}})
     grant(private, denied="Denied by workspace flow policy")
+    right = {"right": "inspect_snapshot", **ref}
+    ordinary = worker.provenance("grant", target=worker.task, rights=[right])
+    worker.provenance("delegate-snapshot", token=ordinary["token"], **ref, denied="delegation required")
+    parent = worker.provenance("grant", target=worker.task, rights=[right], delegate_snapshot=True)
+
+    def connect(credential):
+        return Mcp({"command": str(ROOT / "target/debug/an"),
+                    "args": ["mcp", "--harness", "acceptance", "--session", "writer"],
+                    "env": {**worker.env, "AN_TURN": "", "AN_AGENT_TOKEN": "",
+                            "AN_PROVENANCE_TOKEN": credential["token"]}})
+
+    worker.provenance("delegate-snapshot", token=parent["token"], **private, denied="outside authority")
+    for extra in ({"target": primary.task}, {"expires": "later"}, {"parent": ordinary["grant"]}):
+        worker.provenance("delegate-snapshot", token=parent["token"], **ref, **extra, denied="unknown field")
+    issuer = connect(parent)
+    try:
+        sibling = issuer.tool("an_provenance", {"action": "delegate-snapshot", "payload": ref})
+        child = issuer.tool("an_provenance", {"action": "delegate-snapshot", "payload": ref})
+    finally:
+        issuer.close()
+    delegate = connect(child)
+    try:
+        request = {"action": "read-execution", "payload": ref}
+        assert delegate.tool("an_provenance", request)["text"] == receipt_text
+        with sqlite3.connect(worker.env["AN_HOME"] + "/registry.sqlite3") as db:
+            def record(kind, key):
+                body, = db.execute("SELECT body FROM objects WHERE kind=? AND id=?", (kind, key)).fetchone()
+                return json.loads(body)
+
+            issued = record("provenance_grant", child["grant"])
+            assert issued["snapshot_parent"] == parent["grant"]
+            assert issued["issuer"] == "agent:" + parent["grant"]
+            reads = db.execute("SELECT body FROM objects WHERE kind='snapshot_read' AND json_extract(body,'$.grant')=?",
+                               (child["grant"],)).fetchall()
+            receipt, = [json.loads(row[0]) for row in reads]
+            assert receipt["actor"] == "agent:" + child["grant"]
+            assert receipt["snapshot"] == ref["snapshot"] and receipt["task"] == worker.task
+        worker.provenance("delegate-snapshot", token=child["token"], **ref, denied="delegation required")
+        primary.provenance("revoke", grant=child["grant"], denied="Outside authority")
+        worker.provenance("revoke", grant=child["grant"])
+        try:
+            delegate.tool("an_provenance", request)
+        except RuntimeError as error:
+            assert "Inactive delegation" in str(error)
+        else:
+            raise AssertionError("revoked child retained access")
+        for credential in (sibling, parent):
+            view = worker.provenance("read-execution", token=credential["token"], **ref)
+            assert view["text"] == receipt_text
+        worker.provenance("revoke", grant=parent["grant"])
+        worker.provenance("read-execution", token=sibling["token"], **ref, denied="Inactive delegation")
+    finally:
+        delegate.close()
     reader = grant(ref)
     client = Mcp({"command": str(ROOT / "target/debug/an"), "args": ["mcp", *role],
                   "env": {**primary.env, "AN_TURN": "", "AN_AGENT_TOKEN": "",

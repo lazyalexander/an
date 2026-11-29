@@ -84,6 +84,7 @@ pub(super) fn authorize(
     actor: &Actor,
     id: &str,
     target: &str,
+    delegable: bool,
     request: Option<&str>,
 ) -> Result<Option<Value>> {
     let view = get(db, "execution_snapshot", id)?;
@@ -92,7 +93,11 @@ pub(super) fn authorize(
         db,
         &actor.task,
         "inspect_block",
-        json!([id, target]),
+        if delegable {
+            json!([id, target, "delegate_snapshot"])
+        } else {
+            json!([id, target])
+        },
         json!([view["node"], view["cursor"]]),
         request,
         Some(route),
@@ -107,5 +112,40 @@ pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value
             snapshot: snapshot.clone(),
         },
     )?;
-    get(db, "execution_snapshot", &snapshot)
+    let view = get(db, "execution_snapshot", &snapshot)?;
+    if let Some(grant) = &actor.grant {
+        put(
+            db,
+            "snapshot_read",
+            &crate::store::uid(),
+            &json!({
+                "actor":actor.id,"grant":grant,"task":actor.task,"snapshot":snapshot,
+                "provided_at":crate::store::unix_seconds()?
+            }),
+        )?;
+    }
+    Ok(view)
+}
+
+pub(super) fn delegate(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
+    let Lookup { snapshot } = serde_json::from_value(args.clone())?;
+    let parent_id = actor
+        .grant
+        .as_ref()
+        .context("Snapshot delegation required")?;
+    let parent = get(db, "provenance_grant", parent_id)?;
+    ensure!(
+        parent["delegate_snapshot"] == true,
+        "Snapshot delegation required"
+    );
+    actor.require(db, Right::InspectSnapshot { snapshot })?;
+    let id = crate::store::uid();
+    let token = crate::store::uid();
+    let child = json!({"id":id,"issuer":actor.id,"snapshot_parent":parent_id,
+        "task":actor.task,"target":actor.task,"epoch":parent["epoch"],
+        "source_scope":parent["source_scope"],"target_scope":parent["target_scope"],
+        "rights":parent["rights"],"active":true});
+    put(db, "provenance_grant", &id, &child)?;
+    put(db, "provenance_key", &hash(token.as_bytes()), &json!(id))?;
+    Ok(json!({"grant":id,"token":token}))
 }
