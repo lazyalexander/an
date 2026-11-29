@@ -197,6 +197,14 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         record["mandate_owner"] = rule["owner"].clone();
         record["mandate_standard"] = rule["terms"]["standard"].clone();
     }
+    if matches!(rights.as_slice(), [Right::SubmitReview { .. }]) {
+        if let Some(request) = args["request_id"].as_str() {
+            let authorization = get(db, "request", request)?;
+            if !authorization["disclosure"].is_null() {
+                record["disclosure_request"] = json!(request);
+            }
+        }
+    }
     if let Some(parent) = review_parent {
         record["review_parent"] = parent;
     }

@@ -37,16 +37,23 @@ pub(crate) fn authorize(
 ) -> Result<Option<Value>> {
     let ws = workspace(db, &actor.task)?;
     get(db, "workspace_primary", &ws).context("Workspace has no primary inbox")?;
-    crate::provenance::block_registration(db, &actor.task, source)?
+    let registered = crate::provenance::block_registration(db, &actor.task, source)?
         .context("Review block unavailable in source task")?;
-    permission::gate(
+    let evidence = if let Some(id) = registered.attempt {
+        let run = find(db, "run", &id)?.unwrap_or(Value::Null);
+        super::follow_up::disclosure(db, &run, false)?
+    } else {
+        None
+    };
+    permission::disclosure_gate(
         db,
         &actor.task,
         "submit_review",
         json!([source, ws]),
         json!(["review"]),
         request,
-        Some(json!(["submit_review", source, ws])),
+        &[json!(["submit_review", source, ws])],
+        evidence.as_ref(),
     )
 }
 
@@ -106,15 +113,32 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
     let mut receipt = serde_json::to_value(receipt)?;
     if let Some(attempt) = receipt["attempt"].as_str() {
         let run = find(db, "run", attempt)?.unwrap_or(Value::Null);
-        if let Some(parent) = run.get("review_grant") {
-            let authority = super::follow_up::active_grant(db, &actor.task, parent)?;
-            super::follow_up::check_provision(&authority, &run["review_provision"]["inputs"])?;
+        let required = super::follow_up::disclosure(db, &run, false)?;
+        if required.is_some() || run.get("review_grant").is_some() {
+            let delegated = get(db, "provenance_grant", grant)?;
             ensure!(
-                get(db, "provenance_grant", grant)?["review_parent"] == *parent
-                    && run["review_provision"]["status"] == "provided",
+                delegated["review_parent"] == run["review_grant"],
                 "Review hand-in requires the provision grant"
             );
-            receipt["review_grant"] = parent.clone();
+            if let Some(evidence) = required {
+                let request = delegated["disclosure_request"]
+                    .as_str()
+                    .context("Review hand-in requires frozen report approval")?;
+                let approved = get(db, "request", request)?;
+                ensure!(
+                    approved["state"] == "used"
+                        && approved["operation"] == "submit_review"
+                        && approved["scope"] == json!([source, ws])
+                        && approved["disclosure"] == evidence,
+                    "Review disclosure approval changed"
+                );
+            }
+            if let Some(id) = delegated.get("disclosure_request") {
+                receipt["disclosure_request"] = id.clone();
+            }
+            if let Some(parent) = run.get("review_grant") {
+                receipt["review_grant"] = parent.clone();
+            }
         }
     }
     db.execute(

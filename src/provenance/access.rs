@@ -36,6 +36,8 @@ pub enum Right {
     },
     ProvideReview {
         node: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        return_blocks: Option<std::collections::BTreeMap<String, Vec<BlockRef>>>,
         follow_up: String,
         review_blocks: std::collections::BTreeMap<String, Vec<BlockRef>>,
     },
@@ -105,11 +107,21 @@ impl Actor {
             let grant_id = grant.as_str().context("Invalid delegation")?;
             let record = get(db, "provenance_grant", grant_id)?;
             require_active_grant(db, task, &record)?;
+            let rights: Vec<Right> = serde_json::from_value(record["rights"].clone())?;
+            if let [Right::SubmitReview { source }] = rights.as_slice() {
+                if let Some(attempt) =
+                    super::block_registration(db, task, source)?.and_then(|entry| entry.attempt)
+                {
+                    if let Some(run) = find(db, "run", &attempt)? {
+                        crate::workspace::follow_up::disclosure(db, &run, false)?;
+                    }
+                }
+            }
             return Ok(Self {
                 id: format!("agent:{grant_id}"),
                 task: task.into(),
                 grant: Some(grant_id.into()),
-                rights: serde_json::from_value(record["rights"].clone())?,
+                rights,
             });
         }
         permission::controller(db, task)?;

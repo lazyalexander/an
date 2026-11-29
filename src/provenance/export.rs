@@ -14,6 +14,7 @@ struct Delivery {
     revision: String,
     origins: BTreeSet<String>,
     details: Value,
+    review_evidence: Vec<Value>,
 }
 
 impl Delivery {
@@ -34,7 +35,16 @@ impl Delivery {
                 .map(crate::graph::binding_origin)
                 .collect();
             ensure!(!origins.is_empty(), "Missing delivery origins");
+            let mut review_evidence = Vec::new();
+            for binding in group["bindings"].as_object().unwrap().values() {
+                if let Some(id) = binding["run"].as_str() {
+                    let run = get(tx, "run", id)?;
+                    review_evidence
+                        .extend(crate::workspace::follow_up::disclosure(tx, &run, true)?);
+                }
+            }
             return Ok(Self {
+                review_evidence,
                 task: task.into(),
                 revision: group["revision"]
                     .as_str()
@@ -51,6 +61,9 @@ impl Delivery {
             "Expected published task delivery"
         );
         Ok(Self {
+            review_evidence: crate::workspace::follow_up::disclosure(tx, &r, true)?
+                .into_iter()
+                .collect(),
             task: owner.into(),
             revision: r["output"].as_str().context("Missing revision")?.into(),
             origins: BTreeSet::from([r["spool"].as_str().context("Missing spool")?.into()]),
@@ -101,6 +114,7 @@ pub fn run(
             if let Some(key) = request {
                 let r = get(&tx, "request", key)?;
                 if r["task"] == group.task
+                    && (group.review_evidence.is_empty() || result["disclosure_request"] == key)
                     && r["export_attempt"] == result["attempt"]
                     && r["state"] == "used"
                     && r["revisions"] == permission::stamp(&tx, &group.task)?
@@ -124,6 +138,9 @@ pub fn run(
     let files = get(&tx, "revision", &group.revision)?;
     let attempt = uid();
     let mut result = json!({"attempt":attempt,"status":"unknown","revision":group.revision,"delivery":id,"destination":dest});
+    if !group.review_evidence.is_empty() {
+        result["disclosure_request"] = json!(request.context("Missing review export approval")?);
+    }
     tx.execute(
         "INSERT INTO pv_export(operation,attempt,result) VALUES(?,?,?)",
         params![operation, attempt, result.to_string()],
@@ -161,7 +178,8 @@ impl Delivery {
             .iter()
             .map(|origin| json!(["export", origin, dest]))
             .collect::<Vec<_>>();
-        permission::gate_flows(
+        let disclosure = (!self.review_evidence.is_empty()).then(|| json!(self.review_evidence));
+        permission::disclosure_gate(
             tx,
             &self.task,
             "export",
@@ -169,6 +187,7 @@ impl Delivery {
             self.details.clone(),
             request,
             &flows,
+            disclosure.as_ref(),
         )
     }
 }
@@ -187,4 +206,71 @@ fn export_event(tx: &Transaction, group: &Delivery, result: &Value) -> Result<()
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_delivery_forms_require_the_producing_reviews_evidence() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        let tx = db.transaction()?;
+        put(&tx, "task", "t", &json!({}))?;
+        put(&tx, "turn", "t", &json!("turn"))?;
+        let scope = permission::delegation_scope(&tx, "t")?;
+        let blocks = json!({"text":["public","private"]});
+        let grant = json!({"rights":[{"right":"provide_review","review_blocks":blocks,"return_blocks":{"text":["public"]}}],
+            "task":"t","target":"t","epoch":"turn","active":true,"target_scope":scope,"source_scope":scope});
+        put(&tx, "provenance_grant", "g", &grant)?;
+        let ordinary = json!({"task":"t","spool":"text","status":"delivered","output":"frozen"});
+        put(&tx, "run", "ordinary", &ordinary)?;
+        let mut controlled = ordinary.clone();
+        controlled["id"] = json!("review");
+        controlled["review_grant"] = json!("g");
+        controlled["review_provision"] = json!({"status":"provided","grant":"g","attempt":"review","inputs":{"text":{"revision":"r","blocks":blocks["text"]}}});
+        put(&tx, "run", "review", &controlled)?;
+        put(
+            &tx,
+            "graph_delivery",
+            "mixed",
+            &json!({"task":"t","revision":"combined","bindings":{
+            "first":{"run":"ordinary","spool":"text"},"renamed":{"run":"review","spool":"text"}}}),
+        )?;
+        assert!(Delivery::resolve(&tx, "ordinary", None)?
+            .review_evidence
+            .is_empty());
+        let direct = Delivery::resolve(&tx, "review", None)?.review_evidence;
+        assert_eq!(direct.len(), 1);
+        let mut copy = ordinary.clone();
+        copy["bound_inputs"] = json!({"a":{"run":"review"}});
+        put(&tx, "run", "copy", &copy)?;
+        let mut merged = ordinary.clone();
+        merged["bound_inputs"] = json!({"a":{"run":"copy"},"b":{"run":"review"}});
+        put(&tx, "run", "merged", &merged)?;
+        assert_eq!(
+            Delivery::resolve(&tx, "merged", None)?.review_evidence,
+            direct
+        );
+
+        assert_eq!(
+            direct,
+            Delivery::resolve(&tx, "mixed", None)?.review_evidence
+        );
+        assert!(crate::workspace::follow_up::disclosure(&tx, &controlled, false)?.is_some());
+        let mut legacy = grant.clone();
+        legacy["rights"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("return_blocks");
+        put(&tx, "provenance_grant", "g", &legacy)?;
+        assert!(crate::workspace::follow_up::disclosure(&tx, &controlled, false)?.is_none());
+        controlled["review_provision"]["status"] = json!("unknown");
+        put(&tx, "run", "review", &controlled)?;
+        for id in ["mixed", "review", "merged"] {
+            assert!(Delivery::resolve(&tx, id, None).is_err());
+        }
+        Ok(())
+    }
 }

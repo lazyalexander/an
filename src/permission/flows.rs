@@ -24,7 +24,24 @@ pub fn gate_flows(
     request: Option<&str>,
     required: &[Value],
 ) -> Result<Option<Value>> {
-    gate_inner(db, task, op, scope, details, request, required, None)
+    gate_inner(db, task, op, scope, details, request, required, None, None)
+}
+
+/// An exceptional disclosure requires confirmation scoped to the frozen evidence.
+#[allow(clippy::too_many_arguments)]
+pub fn disclosure_gate(
+    db: &Connection,
+    task: &str,
+    op: &str,
+    scope: Value,
+    details: Value,
+    request: Option<&str>,
+    required: &[Value],
+    approval: Option<&Value>,
+) -> Result<Option<Value>> {
+    gate_inner(
+        db, task, op, scope, details, request, required, None, approval,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -47,6 +64,7 @@ pub fn graph_gate(
         request,
         std::slice::from_ref(&flow),
         Some(&route),
+        None,
     )
 }
 
@@ -60,6 +78,7 @@ fn gate_inner(
     request: Option<&str>,
     required: &[Value],
     route: Option<&Value>,
+    approval: Option<&Value>,
 ) -> Result<Option<Value>> {
     let (turn, flows, host) = context(db, task)?;
     let revisions = json!([turn, flows["revision"], host["revision"]]);
@@ -84,7 +103,11 @@ fn gate_inner(
         matches!(decision, "allow" | "ask"),
         "Host policy: {decision}"
     );
-    let key = hash(canonical(&json!([revisions, task, op, scope])).as_bytes());
+    let identity = match approval {
+        Some(evidence) => json!([revisions, task, op, scope, evidence]),
+        None => json!([revisions, task, op, scope]),
+    };
+    let key = hash(canonical(&identity).as_bytes());
     let intent = match route {
         Some(actual) => crate::intent::authorize(db, task, &revisions, actual)?,
         None if !matches!(op, "log" | "preview" | "export") => {
@@ -93,8 +116,8 @@ fn gate_inner(
         None => crate::intent::Match::Standard,
     };
     let waiting = intent == crate::intent::Match::Pending;
-    let individual = intent == crate::intent::Match::Ask;
-    let approved = matches!(intent, crate::intent::Match::Allow(_));
+    let individual = approval.is_some() || intent == crate::intent::Match::Ask;
+    let approved = approval.is_none() && matches!(intent, crate::intent::Match::Allow(_));
     if let Some(id) = request {
         let mut r = get(db, "request", id)?;
         ensure!(
@@ -119,7 +142,7 @@ fn gate_inner(
             return Ok(None);
         }
     }
-    if let crate::intent::Match::Allow(id) = intent {
+    if let (None, crate::intent::Match::Allow(id)) = (approval, intent) {
         put(
             db,
             "effect",
@@ -145,7 +168,7 @@ fn gate_inner(
         db,
         "request",
         &id,
-        &json!({"id":id,"task":task,"turn":turn,"operation":op,"revisions":revisions,"scope":scope,"scope_key":key,"details":details,"state":"pending","route":route}),
+        &json!({"id":id,"task":task,"turn":turn,"operation":op,"revisions":revisions,"scope":scope,"scope_key":key,"details":details,"state":"pending","route":route,"disclosure":approval}),
     )?;
     Ok(Some(
         json!({"status":"permission_required","request_id":id}),

@@ -59,7 +59,13 @@ pub(super) fn submit(
     // Roll back approval consumption if a later port still needs a decision.
     tx.execute_batch("SAVEPOINT input_decisions")?;
     for (port, source) in bindings {
+        let mut producer = Value::Null;
         let (rev, flow) = if let Some(binding) = args["_graph_bindings"].get(source) {
+            producer = binding
+                .get("run")
+                .or(binding.get("attempt"))
+                .cloned()
+                .unwrap_or_default();
             let origin = &binding["spool"];
             let flow = if origin.is_null() {
                 json!(["input", "response", spool])
@@ -80,6 +86,7 @@ pub(super) fn submit(
                 "Invalid or revoked handoff"
             );
             let rev = ticket["revision"].clone();
+            producer = ticket["source"].clone();
             tickets.push((source, ticket));
             (rev, None)
         } else if source.starts_with("artifact-") {
@@ -91,6 +98,7 @@ pub(super) fn submit(
             )
         } else {
             let up = get(&tx, "run", source)?;
+            producer = json!(source);
             if up["task"] != task {
                 ensure!(
                     t["workspace"].is_string()
@@ -172,9 +180,6 @@ pub(super) fn submit(
                 return Ok(pending);
             }
         }
-        let producer = args["_graph_bindings"]
-            .get(source)
-            .and_then(|binding| binding.get("run").or(binding.get("attempt")));
         provenance_inputs[port.unwrap_or("input")] =
             json!({"revision":rev,"run":producer,"source":t["inputs"].get(source).map(|_|source)});
         if let Some(blocks) = args["_graph_bindings"]

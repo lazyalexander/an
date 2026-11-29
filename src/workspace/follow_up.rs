@@ -36,6 +36,91 @@ pub(crate) fn check_provision(grant: &Value, inputs: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Returns the evidence that must accompany a destination-specific confirmation.
+pub(crate) fn disclosure(db: &Connection, run: &Value, exporting: bool) -> Result<Option<Value>> {
+    let mut pending = vec![run.clone()];
+    let mut visited = std::collections::BTreeSet::new();
+    let mut evidence = std::collections::BTreeMap::new();
+    while let Some(producer) = pending.pop() {
+        if let Some(proof) = direct_disclosure(db, &producer, exporting)? {
+            evidence.insert(
+                producer["id"]
+                    .as_str()
+                    .context("Missing review attempt")?
+                    .to_owned(),
+                proof,
+            );
+        }
+        for input in producer["bound_inputs"]
+            .as_object()
+            .into_iter()
+            .flat_map(|ports| ports.values())
+        {
+            if let Some(id) = input["run"].as_str() {
+                if visited.insert(id.to_owned()) {
+                    if let Some(parent) = crate::store::find(db, "run", id)? {
+                        pending.push(parent);
+                    } else {
+                        // A surface response has an attempt ID but no producer run.
+                        ensure!(
+                            producer["graph_bindings"]
+                                .as_object()
+                                .is_some_and(|bindings| bindings
+                                    .values()
+                                    .any(|b| b["attempt"] == id
+                                        && b["run"].is_null()
+                                        && b["revision"] == input["revision"])),
+                            "Review source run unavailable"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(match evidence.len() {
+        0 => None,
+        1 => evidence.into_values().next(),
+        _ => Some(serde_json::json!({"sources":evidence.into_values().collect::<Vec<_>>()})),
+    })
+}
+
+fn direct_disclosure(db: &Connection, run: &Value, exporting: bool) -> Result<Option<Value>> {
+    let Some(parent) = run.get("review_grant") else {
+        return Ok(None);
+    };
+    let grant = active_grant(
+        db,
+        run["task"].as_str().context("Missing producer task")?,
+        parent,
+    )?;
+    let receipt = &run["review_provision"];
+    ensure!(
+        receipt["status"] == "provided"
+            && receipt["grant"] == *parent
+            && receipt["attempt"] == run["id"],
+        "Review provision unknown"
+    );
+    check_provision(&grant, &receipt["inputs"])?;
+    let right = &grant["rights"][0];
+    let allowed = right
+        .get("return_blocks")
+        .unwrap_or(&right["review_blocks"]);
+    let covered = receipt["inputs"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .all(|(port, input)| {
+            input["blocks"].as_array().is_some_and(|blocks| {
+                blocks.iter().all(|block| {
+                    allowed[port]
+                        .as_array()
+                        .is_some_and(|scope| scope.contains(block))
+                })
+            })
+        });
+    Ok((exporting || !covered).then(|| serde_json::json!({"reason":if exporting {"review export requires destination approval"} else {"provided sources exceed return scope"},"grant":parent,"attempt":run["id"],"inputs":receipt["inputs"]})))
+}
+
 pub(crate) fn check(
     db: &Connection,
     task: &str,

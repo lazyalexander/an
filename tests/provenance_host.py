@@ -19,7 +19,7 @@ class Host:
         self.env["AN_HOME"] = str(directory / "registry")
         self.task = None
 
-    def call(self, *args, body=None, token=None, denied=None):
+    def call(self, *args, body=None, token=None, denied=None, approve_export=True):
         env = self.env.copy()
         if token:
             env.pop("AN_TURN", None)
@@ -32,7 +32,7 @@ class Host:
             capture_output=True,
             timeout=120,
         )
-        if proc.returncode == 0 and args[0] == "export" and "--request-id" not in args:
+        if approve_export and proc.returncode == 0 and args[0] == "export" and "--request-id" not in args:
             pending = json.loads(proc.stdout)
             if pending.get("request_id"):
                 self.approve(pending["request_id"])

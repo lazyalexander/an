@@ -2,7 +2,7 @@ mod flows;
 use crate::store::*;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
-pub use flows::{gate, gate_flows, graph_gate};
+pub use flows::{disclosure_gate, gate, gate_flows, graph_gate};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{collections::HashSet, env, fs, path::PathBuf};
