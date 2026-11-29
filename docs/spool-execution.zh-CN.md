@@ -49,4 +49,16 @@ An 从可信绑定取得调用主体，根据输入绑定、run 和交接回执�
 
 收到首份报告后，harness 可以追加一个普通 `run` 节点，把首份报告的主收件箱回执 ID 填入 `follow_up`。首版以该回执标识这组补证工作。报告必须来自本任务已登记的 run 输出。An 对照原尝试核查准入的 spool、只读工作副本版本，并在实际调度前核对每个输入端口的版本和来源。补证仍通过普通 run 的当轮权限检查。完成后照常登记报告块并用 `submit-review` 交回。宿主从产出尝试的图节点取出原回执 ID 写入新收件，报告的 harness 作者署名沿用 `reported_participant`。
 
-`python3 tests/spool_follow_up.py` 使用本机的 `an-minutes-organize:provenance` 与 `an-minutes-format:confirmation`。用例创建临时镜像标签，运行并卸载原实例，再把临时标签改指另一个摘要。两次补证分别保留和更换 harness 作者署名，并验证三个实例、工作副本、引用的段落和三份收件。此入口要求保持原端口绑定；改换材料范围、可编辑工作副本和跨任务补证仍属于后续范围。
+`python3 tests/spool_follow_up.py` 使用本机的 `an-minutes-organize:provenance` 与 `an-minutes-format:confirmation`。用例创建临时镜像标签，运行并卸载原实例，再把临时标签改指另一个摘要。两次补证分别保留和更换 harness 作者署名，并验证三个实例、工作副本、引用的段落和三份收件。普通补证保持原端口绑定。要缩小供给范围，可使用下面的块选择。可编辑工作副本和跨任务补证仍属后续范围。
+
+### 缩小本轮供给范围
+
+在同任务的 `follow_up` 节点上加 `review_blocks`，逐个输入端口列出要提供的冻结文本块。例如：
+
+```json
+{"review_blocks":{"minutes":[{"artifact":"minutes","version":1,"block":"p0"},{"artifact":"minutes","version":1,"block":"p1"}]}}
+```
+
+每个端口都须明确选择。宿主核对块所属文件版本、原输入来源及已登记的字节范围，并按列表顺序生成 UTF-8 文本文件。上述例子只挂载 `/input/minutes/1.txt` 和 `/input/minutes/2.txt`。启用工作区流向白名单时，两个块各自都需要一条指向本 spool 的 `block_input` 规则；宿主在本次运行的输入事务中核对许可。执行使用新的专属实例和空的只读 `/work`。当前实现遇到非空工作副本时拒绝执行。
+
+运行证据记录投影版本和块清单。用这次输出登记报告时，引用须匹配实际提供的块。验收保留曾读到内部备注的空闲实例，同时在新实例中枚举输入、工作目录和初始输出目录。另测未放行的块在启动 run 前被拒绝，以及报告无法引用未提供的同文档段落。

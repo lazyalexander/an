@@ -29,7 +29,7 @@ pub(super) fn schedule(
         }
         return Ok(());
     }
-    let instance = if node["kind"] == "expand"
+    let instance = if (node["kind"] == "expand" || node.get("review_blocks").is_some())
         && (state["instance"].is_null() || state["instance"] == format!("driver-{attempt}"))
     {
         if state["instance"].is_null() {
@@ -38,7 +38,11 @@ pub(super) fn schedule(
             event(
                 graph,
                 "host",
-                "driver_reserved",
+                if node["kind"] == "expand" {
+                    "driver_reserved"
+                } else {
+                    "review_instance_reserved"
+                },
                 field(node, "id")?,
                 json!({}),
             );

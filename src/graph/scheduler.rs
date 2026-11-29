@@ -156,7 +156,9 @@ pub(super) fn advance(
                     }
                 }
             }
-            if node["kind"] == "expand" && AttemptStatus::of(&state).needs_driver_cleanup() {
+            if (node["kind"] == "expand" || node.get("review_blocks").is_some())
+                && AttemptStatus::of(&state).needs_driver_cleanup()
+            {
                 ensure!(
                     state["status"] != "done" || state["instance"].is_string(),
                     "Missing driver instance"
@@ -178,7 +180,7 @@ pub(super) fn advance(
                         ensure!(state["status"] != "done", "Missing driver instance");
                     }
                 }
-                if state["status"] == "done" {
+                if state["status"] == "done" && node["kind"] == "expand" {
                     if let Err(error) = accept_expansion(db, task, graph, id, &mut state) {
                         if permission::current(db, task).is_err() {
                             return Ok(());
@@ -247,6 +249,19 @@ fn step(
         state["authority"] = stamp.clone();
     }
     crate::workspace::follow_up::check(db, task, node, Some(bound))?;
+    let projected;
+    let bound = if let Some(selection) = node.get("review_blocks") {
+        projected = crate::provenance::projection::project(
+            db,
+            task,
+            field(state, "id")?,
+            bound,
+            selection,
+        )?;
+        &projected
+    } else {
+        bound
+    };
     state["bindings"] = bound.clone();
     if matches!(node["kind"].as_str(), Some("run" | "expand")) {
         return run::schedule(db, task, graph, node, bound, state, lock);

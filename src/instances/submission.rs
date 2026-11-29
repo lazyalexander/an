@@ -129,9 +129,30 @@ pub(super) fn submit(
             if let Some(id) = request {
                 decisions.push((id, get(&tx, "request", id)?));
             }
-            let pending = if let Some(reference) =
-                port.and_then(|name| args["_graph_sources"].get(name))
-            {
+            let selected = args["_graph_bindings"]
+                .get(source)
+                .and_then(|binding| binding["blocks"].as_array());
+            let pending = if let Some(blocks) = selected {
+                ensure!(
+                    i["dedicated"] == true
+                        && i["owner"].is_string()
+                        && i["owner"] == args["_graph_run"],
+                    "Selected blocks require an isolated review instance"
+                );
+                let flows: Vec<_> = blocks
+                    .iter()
+                    .map(|block| json!(["block_input", block, spool]))
+                    .collect();
+                permission::gate_flows(
+                    &tx,
+                    task,
+                    "block_input",
+                    json!([blocks, spool, rev]),
+                    details,
+                    request,
+                    &flows,
+                )?
+            } else if let Some(reference) = port.and_then(|name| args["_graph_sources"].get(name)) {
                 let input = json!({"source":source,"revision":rev});
                 let binding = args["_graph_bindings"].get(source).unwrap_or(&input);
                 let route = crate::intent::graph_route(&tx, operation, reference, spool, binding)?;
@@ -156,6 +177,12 @@ pub(super) fn submit(
             .and_then(|binding| binding.get("run").or(binding.get("attempt")));
         provenance_inputs[port.unwrap_or("input")] =
             json!({"revision":rev,"run":producer,"source":t["inputs"].get(source).map(|_|source)});
+        if let Some(blocks) = args["_graph_bindings"]
+            .get(source)
+            .and_then(|b| b.get("blocks"))
+        {
+            provenance_inputs[port.unwrap_or("input")]["blocks"] = blocks.clone();
+        }
         let input = get(&tx, "revision", rev.as_str().context("Invalid revision")?)?;
         for (name, entry) in input.as_object().context("Invalid files")? {
             artifacts::safe(name)?;

@@ -16,6 +16,7 @@ pub(crate) use history::require_accepted;
 mod material;
 mod operation;
 use operation::Operation;
+pub(crate) mod projection;
 pub(crate) mod publication;
 mod query;
 pub(crate) mod release;

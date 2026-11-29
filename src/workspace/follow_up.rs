@@ -11,6 +11,10 @@ pub(crate) fn check(
     bound: Option<&Value>,
 ) -> Result<()> {
     let Some(reference) = node.get("follow_up") else {
+        ensure!(
+            node.get("review_blocks").is_none(),
+            "Block selection requires a follow-up"
+        );
         return Ok(());
     };
     let receipt = reference
@@ -45,6 +49,29 @@ pub(crate) fn check(
             && original["editable"] == false,
         "Follow-up requires original read-only spool and work revision"
     );
+    if let Some(selection) = node.get("review_blocks") {
+        let ports: std::collections::BTreeMap<String, Vec<provenance::BlockRef>> =
+            serde_json::from_value(selection.clone())?;
+        let inputs = node["inputs"]
+            .as_object()
+            .context("Expected original input ports")?;
+        ensure!(
+            !ports.is_empty()
+                && ports.len() == inputs.len()
+                && ports
+                    .iter()
+                    .all(|(port, blocks)| inputs.contains_key(port) && !blocks.is_empty()),
+            "Select blocks for every input port"
+        );
+        ensure!(
+            get(
+                db,
+                "revision",
+                original["work"].as_str().context("Missing work revision")?
+            )? == serde_json::json!({}),
+            "Narrow review requires an empty work revision"
+        );
+    }
     if let Some(bound) = bound {
         ensure!(
             bound.is_object() && material["bindings"] == *bound,

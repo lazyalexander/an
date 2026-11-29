@@ -99,7 +99,7 @@ fn mark_roots(
         let body: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
         let retired = body["task"].as_str().is_some_and(|t| settled.contains(t));
         match kind.as_str() {
-            "provenance_material" if retired => {}
+            "provenance_material" | "review_input" if retired => {}
             "frozen_evidence" if managed && retired => {
                 if crate::provenance::retention::keeps_evidence(db, &id)? {
                     retain(&body, unused);
