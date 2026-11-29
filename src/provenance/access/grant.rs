@@ -172,6 +172,14 @@ fn validate_rights(db: &Connection, actor: &Actor, target: &str, rights: &[Right
             );
         }
         actor.require(db, right.clone())?;
+        if let Right::ProvideReview {
+            snapshot: Some(snapshot),
+            review_blocks,
+            ..
+        } = right
+        {
+            super::super::snapshot::check_review(db, &actor.task, snapshot, review_blocks)?;
+        }
         if let Right::Read { artifact, version }
         | Right::ReceiveNotice { artifact, version }
         | Right::Decide { artifact, version } = right

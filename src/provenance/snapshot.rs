@@ -225,9 +225,53 @@ pub(super) fn delegate(db: &Connection, actor: &Actor, args: &Value) -> Result<V
     Ok(json!({"grant":id,"token":token}))
 }
 
+/// A container grant may name a snapshot only when it provides every selected block.
+/// The port mapping remains part of the existing review authorization.
+pub(super) fn check_review(
+    db: &Connection,
+    task: &str,
+    snapshot: &str,
+    ports: &std::collections::BTreeMap<String, Vec<BlockRef>>,
+) -> Result<()> {
+    let view = get(db, "execution_snapshot", snapshot)?;
+    ensure!(view["task"] == task, "Snapshot outside review task");
+    let expected: std::collections::BTreeSet<_> =
+        materials::references(&view)?.into_iter().collect();
+    let actual: std::collections::BTreeSet<_> = ports.values().flatten().cloned().collect();
+    ensure!(actual == expected, "Review materials differ from snapshot");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_binding_requires_the_whole_snapshot_and_owning_task() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        let first: BlockRef =
+            serde_json::from_value(json!({"artifact":"a","version":1,"block":"one"}))?;
+        let second = BlockRef {
+            block: "two".into(),
+            ..first.clone()
+        };
+        put(
+            &db,
+            "execution_snapshot",
+            "s",
+            &json!({"task":"t","materials":[
+            {"source":first,"text":"one"},{"source":second,"text":"two"}]}),
+        )?;
+        let mut ports = std::collections::BTreeMap::from([("doc".into(), vec![first])]);
+        assert!(check_review(&db, "t", "s", &ports).is_err());
+        ports.get_mut("doc").unwrap().push(second);
+        check_review(&db, "t", "s", &ports)?;
+        assert!(check_review(&db, "other", "s", &ports).is_err());
+        ports.get_mut("doc").unwrap()[0].version.0 = 2;
+        assert!(check_review(&db, "t", "s", &ports).is_err());
+        Ok(())
+    }
 
     #[test]
     fn response_audit_is_transactional_and_keeps_legacy_records() -> Result<()> {

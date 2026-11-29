@@ -47,6 +47,8 @@ pub enum Right {
     },
     ProvideReview {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         preapprove: Option<ReviewReturn>,
         node: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

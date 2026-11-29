@@ -154,19 +154,7 @@ impl WorkerRun<'_> {
         }
         let tx = if let Some(parent) = self.run.get("review_grant") {
             let grant = crate::workspace::follow_up::active_grant(&tx, self.task, parent)?;
-            crate::workspace::follow_up::check_provision(&grant, &self.run["bound_inputs"])?;
-            self.run["review_provision"] = json!({"status":"unknown","grant":parent,"attempt":self.id,"inputs":self.run["bound_inputs"]});
-            if let Some(requests) = self.run.get("retry_approvals").cloned() {
-                self.run["review_provision"]["retry_approvals"] = requests;
-            } else if let Some(id) = grant["review_approval"].as_str() {
-                ensure!(
-                    crate::workspace::follow_up::approval_available(&tx, id, self.id)?,
-                    "Review approval belongs to another invocation"
-                );
-                put(&tx, "review_invocation", id, &json!(self.id))?;
-                self.run["review_provision"]["approval"] = json!(id);
-            }
-            save(&tx, "run", &self.run)?;
+            self.run = super::provision::prepare(&tx, &self.run, &grant)?;
             tx.commit()?;
             db.transaction_with_behavior(TransactionBehavior::Immediate)?
         } else {
@@ -198,10 +186,7 @@ impl WorkerRun<'_> {
             )?;
         }
         if self.run.get("review_grant").is_some() {
-            let mut provided = self.run.clone();
-            provided["review_provision"]["status"] = json!("provided");
-            provided["review_provision"]["provided_at"] = json!(crate::store::unix_seconds()?);
-            save(&tx, "run", &provided)?;
+            let provided = super::provision::confirm(&tx, &self.run)?;
             tx.commit()?;
             self.run = provided;
         } else {

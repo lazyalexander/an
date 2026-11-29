@@ -36,7 +36,29 @@ pub(super) fn inspect(db: &Connection, actor: &Actor, args: &Value) -> Result<Va
         let (id, body) = row?;
         receipts.push(project(&id, serde_json::from_str(&body)?)?);
     }
-    Ok(json!({"snapshot":snapshot,"receipts":receipts}))
+    let provisions = provisions(db, &snapshot)?;
+    Ok(json!({"snapshot":snapshot,"receipts":receipts,"provisions":provisions}))
+}
+
+/// These receipts concern the guest's read-only input, not an MCP response or
+/// an assertion that an agent read each file. Project only non-secret evidence.
+fn provisions(db: &Connection, snapshot: &str) -> Result<Vec<Value>> {
+    let mut query = db.prepare(
+        "SELECT body FROM objects WHERE kind='run'
+         AND json_extract(body,'$.review_provision.snapshot')=? ORDER BY id",
+    )?;
+    let mut result = Vec::new();
+    for body in query.query_map([snapshot], |row| row.get::<_, String>(0))? {
+        let run: Value = serde_json::from_str(&body?)?;
+        let receipt = &run["review_provision"];
+        result.push(json!({
+            "snapshot":snapshot,"task":run["task"],"grant":receipt["grant"],
+            "subject":{"instance":run["instance"],"attempt":run["id"],"spool":run["spool"]},
+            "status":receipt["status"],"inputs":receipt["inputs"],
+            "provided_at":receipt["provided_at"],"approval":receipt["approval"]
+        }));
+    }
+    Ok(result)
 }
 
 fn project(id: &str, record: Value) -> Result<Value> {
@@ -62,6 +84,26 @@ fn project(id: &str, record: Value) -> Result<Value> {
 mod tests {
     use super::*;
     use crate::store::put;
+
+    #[test]
+    fn provision_audit_preserves_unknown_and_omits_guest_details() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        let mut run = json!({"id":"r","task":"t","instance":"i","spool":"image",
+            "argv":["secret"],"review_provision":{"snapshot":"s","grant":"g",
+            "status":"unknown","inputs":{}}});
+        put(&db, "run", "r", &run)?;
+        let rows = provisions(&db, "s")?;
+        assert_eq!(rows[0]["status"], "unknown");
+        assert!(rows[0]["provided_at"].is_null());
+        assert!(rows[0].get("argv").is_none());
+        assert!(provisions(&db, "other")?.is_empty());
+        run["review_provision"]["status"] = json!("provided");
+        run["review_provision"]["provided_at"] = json!(1.25);
+        put(&db, "run", "r", &run)?;
+        assert_eq!(provisions(&db, "s")?[0]["provided_at"], 1.25);
+        Ok(())
+    }
 
     #[test]
     fn legacy_projection_keeps_missing_facts_unknown() -> Result<()> {

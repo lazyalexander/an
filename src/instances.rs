@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 mod inputs;
 mod lifecycle;
+mod provision;
 mod runs;
 mod submission;
 mod worker;
