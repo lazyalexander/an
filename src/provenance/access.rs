@@ -25,6 +25,9 @@ pub struct ReviewReturn {
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "right", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Right {
+    ReadInstruction {
+        cursor: u64,
+    },
     Read {
         artifact: ArtifactId,
         version: VersionId,
@@ -184,6 +187,9 @@ impl Actor {
             return Ok(self.rights.contains(right));
         }
         match right {
+            Right::ReadInstruction { cursor } => {
+                super::instruction::exists(db, &self.task, *cursor)
+            }
             Right::Release { node, attempt } => {
                 let graph = get(db, "graph", &self.task)?;
                 Ok(graph["nodes"][node].get("publication_review").is_some()

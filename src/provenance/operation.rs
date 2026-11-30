@@ -4,6 +4,7 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Operation {
+    ReadInstruction,
     AuditExecution,
     DelegateSnapshot,
     ReadExecution,
@@ -47,11 +48,10 @@ impl Operation {
             AuditExecution | FreezeExecution | HandoffBlock | NotifyCorrection | Grant | Revoke
             | AdmitMaterial | Freeze | ReopenEvidence => false,
             DelegateSnapshot | Commit | Decide => delegated,
-            ReadExecution | SearchExecution | SourcesExecution | Inbox | ReviewInbox
-            | SubmitReview | Corrections | Notifications | TakeNotification | AckNotification
-            | Release | RequestReview | ReadReview | Sources | Impact | ReadEvidence | History => {
-                true
-            }
+            ReadInstruction | ReadExecution | SearchExecution | SourcesExecution | Inbox
+            | ReviewInbox | SubmitReview | Corrections | Notifications | TakeNotification
+            | AckNotification | Release | RequestReview | ReadReview | Sources | Impact
+            | ReadEvidence | History => true,
         };
         ensure!(allowed, "Controller CLI required");
         Ok(())
@@ -67,7 +67,7 @@ mod tests {
         for (names, ordinary, scoped) in [
             ("audit-execution freeze-execution handoff-block notify-correction grant revoke admit-material freeze reopen-evidence", false, false),
             ("delegate-snapshot commit decide", false, true),
-            ("read-execution search-execution sources-execution inbox review-inbox submit-review corrections notifications take-notification ack-notification release request-review read-review sources impact read-evidence history", true, true),
+            ("read-instruction read-execution search-execution sources-execution inbox review-inbox submit-review corrections notifications take-notification ack-notification release request-review read-review sources impact read-evidence history", true, true),
         ] {
             for name in names.split_whitespace() {
                 let operation = Operation::parse(name).unwrap();

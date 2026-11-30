@@ -149,6 +149,12 @@ pub fn revoke(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
 
 fn validate_rights(db: &Connection, actor: &Actor, target: &str, rights: &[Right]) -> Result<()> {
     for right in rights {
+        if matches!(right, Right::ReadInstruction { .. }) {
+            ensure!(
+                target == actor.task,
+                "Instruction reader requires the same task"
+            );
+        }
         ensure!(
             !matches!(right, Right::Release { .. }) || target == actor.task,
             "Release requires the delivery task"

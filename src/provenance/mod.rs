@@ -13,7 +13,9 @@ use crate::workspace::inbox;
 pub(crate) use domain::BlockRef;
 pub(crate) use handoff::valid_endpoint;
 pub(crate) use history::require_accepted;
+mod instruction;
 mod material;
+pub(crate) use instruction::capture as capture_instruction_selection;
 mod operation;
 use operation::Operation;
 pub(crate) mod projection;
@@ -102,6 +104,7 @@ fn dispatch(task: &str, action: &str, args: &Value, from_mcp: bool) -> Result<Va
     let actor = Actor::authenticate(&tx, task)?;
     let op = operation?;
     let result = match op {
+        Operation::ReadInstruction => instruction::read(&tx, &actor, args)?,
         Operation::AuditExecution => snapshot_audit::inspect(&tx, &actor, args)?,
         Operation::DelegateSnapshot => snapshot::delegate(&tx, &actor, args)?,
         Operation::FreezeExecution => snapshot::create(&tx, &actor, args)?,

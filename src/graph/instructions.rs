@@ -58,6 +58,16 @@ pub(super) fn instruct(
         };
         ensure!(revision == seen, "Graph revision and event cursor differ");
     }
+    if let Some(selection) = args.get("selection") {
+        let cursor = seen_cursor.context("Selection requires seen_cursor")?;
+        crate::provenance::capture_instruction_selection(
+            tx,
+            task,
+            cursor,
+            received_cursor + 1,
+            selection,
+        )?;
+    }
     let stale = seen != current;
     let context = PositionContext {
         seen_cursor,
