@@ -199,6 +199,21 @@ fn describe(db: &Connection, actor: &Actor, endpoint: &BlockRef) -> Result<Value
                 artifact: endpoint.artifact.clone(),
             },
         )?;
+    if row.task == actor.task {
+        if let Some(link) = crate::store::find(
+            db,
+            "version_instruction",
+            &crate::store::canonical(&json!([endpoint.artifact, endpoint.version])),
+        )? {
+            let cursor = link["cursor"]
+                .as_u64()
+                .context("Invalid instruction link")?;
+            if actor.allows(db, &Right::ReadInstruction { cursor })? {
+                // Return the identifier only; the private context is a separate authorized read.
+                item["instruction_cursor"] = json!(cursor);
+            }
+        }
+    }
     if local_controller || owner {
         if let Some(record) = super::attribution::visible(db, actor, endpoint)? {
             item["attribution"] = record;

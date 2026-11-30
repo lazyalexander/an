@@ -177,6 +177,12 @@ fn validate_rights(db: &Connection, actor: &Actor, target: &str, rights: &[Right
                 "Notification requires the decision task"
             );
         }
+        if matches!(right, Right::ReadMaterial { .. }) {
+            ensure!(
+                target == actor.task,
+                "Material reader requires the same task"
+            );
+        }
         actor.require(db, right.clone())?;
         if let Right::ProvideReview {
             snapshot: Some(snapshot),

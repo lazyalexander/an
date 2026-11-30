@@ -58,14 +58,20 @@ pub(super) fn instruct(
         };
         ensure!(revision == seen, "Graph revision and event cursor differ");
     }
-    if let Some(selection) = args.get("selection") {
-        let cursor = seen_cursor.context("Selection requires seen_cursor")?;
+    if args.get("selection").is_some() || args.get("recipient").is_some() {
+        let cursor = seen_cursor.context("Instruction context requires seen_cursor")?;
+        let recipient = args
+            .get("recipient")
+            .map(|value| value.as_str().context("Expected recipient grant ID"))
+            .transpose()?;
+        let empty = json!({"blocks":[]});
         crate::provenance::capture_instruction_selection(
             tx,
             task,
             cursor,
             received_cursor + 1,
-            selection,
+            args.get("selection").unwrap_or(&empty),
+            recipient,
         )?;
     }
     let stale = seen != current;

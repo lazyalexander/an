@@ -101,3 +101,9 @@
 控制器用 `corrections {"decision":"回执 ID"}` 从任一端查询相邻更正。返回结果按收件委托分别列出旧版和新版的通知状态：未发起、已入队未领取、失败、未知、已签收。一次已签收即可证明收到；只要仍有一次结果未知，就无法仅凭另一条失败回执断定未收到。旧版领取在更正生效时关闭，已经发出的旧尝试仍可补记迟到回执。
 
 若收件方具有新版的接收权，可随更正提交 `notify_grant`；也可事后由控制器通过 CLI 调用 `notify-correction {"decision":"更正回执 ID","recipient":"新版收件委托 ID"}`，创建或取回同一通知。未指定收件方时只记录更正。收件身份按委托 ID 追踪，另发的凭据不会自动合并为同一个人。目前每个决定回执支持一个收件委托，更正处理覆盖任务内通知；运行中的图和已发布文件仍有各自的控制及修订流程。
+
+### 显式整文件收讫
+
+无头客户端可在 take-notification 中指定 include_material。收件凭据除 receive_notice 外，必须另有 read_material {artifact, version}；仅有 read 仍只允许登记内容查询，不能取得底层文件的未登记字节。read_material 仅由材料所属任务的控制器签给同任务，版本必须已经关联实际文件。引用接收方的指令不代替此项授权。
+
+返回的 material 含 base64 文件和 proof（artifact、version、revision、file、sha256）。确认 received 时须提供 sha256，摘要不符保持 unknown；相同确认可重放，重新领取须显式 retry。通知列表中的材料证明也受 read_material 约束。旧通知不带材料，继续使用原确认方式，不产生文件收讫证明。详见 [自然交互验收](baselines/2026-11-30-stage-eight-headless.md)。

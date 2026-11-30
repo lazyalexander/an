@@ -65,7 +65,7 @@ pub fn list(db: &Connection, actor: &Actor) -> Result<Value> {
     )?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let history = attempts
+        let mut history = attempts
             .query_map([&id], |r| {
                 Ok(json!({
                     "id": r.get::<_, String>(0)?,
@@ -75,6 +75,21 @@ pub fn list(db: &Connection, actor: &Actor) -> Result<Value> {
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        for attempt in &mut history {
+            if attempt["status"] == "received" {
+                let id = attempt["id"]
+                    .as_str()
+                    .context("Invalid notification attempt")?;
+                if let Some(proof) = crate::store::find(db, "notice_material", id)? {
+                    let artifact: ArtifactId = serde_json::from_value(proof["artifact"].clone())?;
+                    let version: VersionId = serde_json::from_value(proof["version"].clone())?;
+                    // Notification authority reveals the outcome, not private file metadata.
+                    if actor.allows(db, &Right::ReadMaterial { artifact, version })? {
+                        attempt["material_receipt"] = proof;
+                    }
+                }
+            }
+        }
         items.push(json!({
             "id": id,
             "decision": row.get::<_, String>(1)?,
@@ -157,6 +172,40 @@ pub fn take(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     if let Some(previous) = previous {
         payload["corrects"] = json!(previous);
     }
+    if let Some(include) = args.get("include_material") {
+        ensure!(
+            include.as_bool().is_some(),
+            "Expected boolean include_material"
+        );
+        if include == true {
+            actor.require(
+                db,
+                Right::ReadMaterial {
+                    artifact: ArtifactId(artifact.clone()),
+                    version: VersionId(version),
+                },
+            )?;
+            let material: Option<String> = db.query_row(
+                "SELECT material FROM pv_version WHERE artifact=? AND version=? AND task=?",
+                params![artifact, version, actor.task],
+                |row| row.get(0),
+            )?;
+            let material: Value =
+                serde_json::from_str(&material.context("Notification has no registered file")?)?;
+            let revision = material["revision"]
+                .as_str()
+                .context("Missing material revision")?;
+            let file = material["file"].as_str().context("Missing material file")?;
+            let files = get(db, "revision", revision)?;
+            let bytes = crate::artifacts::bytes(files.get(file).context("Material unavailable")?)?;
+            let proof = json!({"artifact":artifact,"version":version,"revision":revision,
+                "file":file,"sha256":crate::store::hash(&bytes)});
+            crate::store::put(db, "notice_material", &attempt, &proof)?;
+            use base64::Engine;
+            payload["material"] = json!({"proof":proof,
+                "base64":base64::engine::general_purpose::STANDARD.encode(bytes)});
+        }
+    }
     Ok(payload)
 }
 
@@ -182,11 +231,31 @@ pub fn ack(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         previous == "unknown" || previous == status,
         "Conflicting recipient receipt"
     );
+    let material = crate::store::find(db, "notice_material", id)?;
+    if status == "received" {
+        if let Some(proof) = &material {
+            ensure!(
+                args["sha256"] == proof["sha256"],
+                "Material receipt digest mismatch"
+            );
+        } else {
+            ensure!(
+                args.get("sha256").is_none(),
+                "No material was provided for this attempt"
+            );
+        }
+    }
     if previous == "unknown" {
         db.execute(
             "UPDATE pv_notice_attempt SET status=?,settled=unixepoch() WHERE id=?",
             params![status, id],
         )?;
     }
-    Ok(json!({"attempt":id,"status":status}))
+    let mut result = json!({"attempt":id,"status":status});
+    if status == "received" {
+        if let Some(proof) = material {
+            result["material_receipt"] = proof;
+        }
+    }
+    Ok(result)
 }

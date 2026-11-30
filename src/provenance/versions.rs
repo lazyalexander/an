@@ -47,6 +47,9 @@ pub fn commit(tx: &Transaction, actor: &Actor, mut batch: Batch) -> Result<Value
                 "Expected decision attribution"
             );
         }
+        if let Some(cursor) = draft.instruction_cursor {
+            super::instruction::read(tx, actor, &json!({"cursor":cursor}))?;
+        }
         receipt.push(insert(
             tx,
             actor,
@@ -216,6 +219,14 @@ fn insert(
             serde_json::to_string(&draft.evidence)?
         ],
     )?;
+    if let Some(instruction) = draft.instruction_cursor {
+        crate::store::put(
+            tx,
+            "version_instruction",
+            &crate::store::canonical(&json!([id, version])),
+            &json!({"task":actor.task,"cursor":instruction}),
+        )?;
+    }
     // A moved block exists in the parent. A removed identity remains
     // addressable in history and cannot be assigned to a new block.
     let mut retired = tx.prepare(

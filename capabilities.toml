@@ -1,7 +1,7 @@
 schema_version = 2
-baseline_commit = "08a37b4c555f31ab3dc887cf2fe9e05b391b8358"
+baseline_commit = "fe9be4132ec21c99892ccf7097fc725b68f5a263"
 baseline_worktree = true
-latest_report = "docs/baselines/2026-11-30-stage-seven-headless.md"
+latest_report = "docs/baselines/2026-11-30-stage-eight-headless.md"
 reviewed_on = "2026-11-30"
 # requires contains machine-readable prerequisites; see docs/acceptance.zh-CN.md.
 # scoped means implemented within the stated scope; it does not imply a current test pass.
@@ -61,6 +61,13 @@ group = "system"
 argv = ["python3", "tests/harness_recovery.py"]
 requires = ["an", "python3", "container", "image:an-minutes-organize:provenance", "image:an-minutes-format:confirmation"]
 helpers = ["tests/harness_agent.py", "tests/harness_drop_proxy.py", "tests/harness_downstream.py", "tests/harness_peer.py"]
+
+[[checks]]
+id = "natural-interaction"
+group = "system"
+argv = ["python3", "tests/natural_interaction.py"]
+requires = ["an", "python3", "container", "image:an-minutes-organize:provenance", "image:an-minutes-format:confirmation"]
+helpers = ["tests/instruction_context.py", "tests/interaction_history.py", "tests/material_receiver.py", "tests/model_node_smoke.py", "tests/mcp_client.py", "tests/provenance_host.py", "tests/harness_peer.py"]
 
 [[checks]]
 id = "models"
@@ -176,11 +183,11 @@ design = "docs/agent-access.zh-CN.md"
 [[capabilities]]
 id = "natural-interaction"
 stage = 8
-status = "partial"
+status = "scoped"
 title = "指令对象与交接状态"
-scope = "已有指令、时间线及模型节点。"
-gap = "需固定选区、接收方与事件游标，并接通可引用解释的无头流程。"
-checks = ["models"]
+scope = "受控指令选区与接收方、可引用模型解释、实际文件收讫及未知结果接续；六类无头场景。"
+gap = "宏 UI、真实 harness 与客户服务未接入；私有指令限同任务，完整执行材料快照延期。"
+checks = ["natural-interaction", "models", "notifications", "workspace", "minutes"]
 design = "docs/natural-interaction.zh-CN.md"
 
 [[capabilities]]

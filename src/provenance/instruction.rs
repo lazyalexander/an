@@ -3,7 +3,7 @@ use super::{
     access::{Actor, Right},
     BlockRef,
 };
-use crate::store::{canonical, get, put};
+use crate::store::{canonical, find, get, put};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,16 @@ use serde_json::{json, Value};
 #[serde(deny_unknown_fields)]
 struct Selection {
     blocks: Vec<BlockRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipient: Option<Recipient>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Recipient {
+    grant: String,
+    artifact: super::domain::ArtifactId,
+    version: super::domain::VersionId,
 }
 
 fn key(task: &str, cursor: u64) -> String {
@@ -25,11 +35,55 @@ pub(crate) fn capture(
     seen: u64,
     cursor: u64,
     value: &Value,
+    recipient: Option<&str>,
 ) -> Result<()> {
     let actor = Actor::authenticate(db, task)?;
     actor.controller()?;
-    let selection: Selection = serde_json::from_value(value.clone())?;
-    ensure!(!selection.blocks.is_empty(), "Expected selected blocks");
+    let mut selection: Selection = serde_json::from_value(value.clone())?;
+    ensure!(
+        selection.recipient.is_none(),
+        "Recipient must be supplied separately"
+    );
+    ensure!(
+        !selection.blocks.is_empty() || recipient.is_some(),
+        "Expected selected blocks"
+    );
+    if let Some(id) = recipient {
+        let grant = super::access::record::GrantRecord::load(db, id)?;
+        super::access::require_active_grant(db, task, &serde_json::to_value(&grant)?)?;
+        ensure!(grant.task == task, "Recipient outside instruction task");
+        let versions: Vec<_> = grant
+            .rights()?
+            .into_iter()
+            .filter_map(|right| match right {
+                Right::ReceiveNotice { artifact, version } => Some((artifact, version)),
+                _ => None,
+            })
+            .collect();
+        ensure!(versions.len() == 1, "Expected one recipient version");
+        let (artifact, version) = versions.into_iter().next().unwrap();
+        actor.require(
+            db,
+            Right::Read {
+                artifact: artifact.clone(),
+                version,
+            },
+        )?;
+        let registered: u64 = db.query_row(
+            "SELECT registered_cursor FROM pv_version WHERE artifact=? AND version=? AND task=?",
+            rusqlite::params![artifact.0, version.0, task],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            registered <= seen,
+            "Recipient version unavailable at seen position"
+        );
+        selection.recipient = Some(Recipient {
+            grant: id.into(),
+            artifact,
+            version,
+        });
+    }
     let mut unique = std::collections::BTreeSet::new();
     for block in &selection.blocks {
         ensure!(unique.insert(block), "Duplicate selected block");
@@ -56,7 +110,13 @@ pub(crate) fn capture(
 }
 
 pub(super) fn exists(db: &Connection, task: &str, cursor: u64) -> Result<bool> {
-    Ok(crate::store::find(db, "instruction_selection", &key(task, cursor))?.is_some())
+    Ok(find(db, "graph", task)?.is_some_and(|graph| {
+        graph["events"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event["cursor"] == cursor && event["kind"] == "instruction")
+        })
+    }))
 }
 
 pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
@@ -67,14 +127,25 @@ pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value
     }
     let Lookup { cursor } = serde_json::from_value(args.clone())?;
     actor.require(db, Right::ReadInstruction { cursor })?;
-    let selection: Selection =
-        serde_json::from_value(get(db, "instruction_selection", &key(&actor.task, cursor))?)?;
-    for block in &selection.blocks {
+    let selection: Option<Selection> =
+        find(db, "instruction_selection", &key(&actor.task, cursor))?
+            .map(serde_json::from_value)
+            .transpose()?;
+    for block in selection.iter().flat_map(|selection| &selection.blocks) {
         actor.require(
             db,
             Right::Read {
                 artifact: block.artifact.clone(),
                 version: block.version,
+            },
+        )?;
+    }
+    if let Some(recipient) = selection.as_ref().and_then(|s| s.recipient.as_ref()) {
+        actor.require(
+            db,
+            Right::Read {
+                artifact: recipient.artifact.clone(),
+                version: recipient.version,
             },
         )?;
     }

@@ -94,6 +94,7 @@ pub struct Attribution {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Draft {
+    pub instruction_cursor: Option<u64>,
     pub artifact: ArtifactId,
     pub expected: VersionId,
     pub kind: Kind,

@@ -32,6 +32,11 @@ pub enum Right {
         artifact: ArtifactId,
         version: VersionId,
     },
+    // Explicit access to the complete registered file, including unindexed bytes.
+    ReadMaterial {
+        artifact: ArtifactId,
+        version: VersionId,
+    },
     Release {
         node: String,
         attempt: String,
@@ -249,6 +254,14 @@ impl Actor {
                     ],
                     |row| row.get(0),
                 )?)
+            }
+            Right::ReadMaterial { artifact, version } => {
+                Ok(self.owns(db, artifact)?
+                    && db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pv_version WHERE artifact=? AND version=? AND task=? AND material IS NOT NULL)",
+                        rusqlite::params![artifact.0, version.0, self.task],
+                        |r| r.get::<_, bool>(0),
+                    )?)
             }
             Right::ReceiveNotice { artifact, .. }
             | Right::Notify { artifact, .. }
