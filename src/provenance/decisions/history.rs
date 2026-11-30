@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
-fn revision(db: &Connection, task: &str, cursor: u64) -> Result<u64> {
+pub(in crate::provenance) fn revision(db: &Connection, task: &str, cursor: u64) -> Result<u64> {
     db.query_row(
         "SELECT revision FROM pv_point WHERE task=? AND cursor=?",
         params![task, cursor],

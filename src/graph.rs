@@ -6,6 +6,7 @@ mod confirmation;
 mod control;
 mod deliveries;
 mod host;
+mod instructions;
 pub mod model;
 mod reference;
 pub(crate) use reference::ArtifactRef;

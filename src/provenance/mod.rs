@@ -34,6 +34,11 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
+/// Resolve an observed position without exposing provenance storage to graph callers.
+pub(crate) fn position_revision(db: &Connection, task: &str, cursor: u64) -> Result<u64> {
+    history::revision(db, task, cursor)
+}
+
 pub(crate) struct BlockRegistration {
     pub cursor: u64,
     pub attempt: Option<String>,

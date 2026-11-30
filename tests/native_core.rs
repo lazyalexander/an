@@ -1969,3 +1969,82 @@ fn editing_one_host_effect_preserves_other_rules_and_invalidates_pending_request
     assert!(!f.run(&["log", "--task", "t", "private"]).status.success());
     assert_ne!(ask("two"), two);
 }
+
+#[test]
+fn instructions_distinguish_seen_events_from_reception_without_changing_revision() {
+    let f = Fixture::graph_task();
+    let first = f
+        .graph(
+            "instruct",
+            json!({"text":"first","revision":0,"seen_cursor":0}),
+        )
+        .unwrap();
+    assert_eq!(first["context"]["seen_cursor"], 0);
+    assert_eq!(first["context"]["received_cursor"], 0);
+    let late = f
+        .graph(
+            "instruct",
+            json!({"text":"agree","revision":0,"seen_cursor":0}),
+        )
+        .unwrap();
+    assert_eq!(late["stale"], false);
+    assert_eq!(late["context"]["events_advanced"], true);
+    assert_eq!(late["context"]["received_cursor"], first["cursor"]);
+    let legacy = f
+        .graph("instruct", json!({"text":"legacy","revision":0}))
+        .unwrap();
+    assert!(legacy["context"]["seen_cursor"].is_null());
+    assert!(legacy["context"]["events_advanced"].is_null());
+    for invalid in [json!(-1), json!(999), json!("1"), Value::Null] {
+        assert!(f
+            .graph(
+                "instruct",
+                json!({"text":"invalid","revision":0,"seen_cursor":invalid})
+            )
+            .is_err());
+    }
+    let graph = f.graph("state", json!({})).unwrap();
+    assert_eq!(graph["events"].as_array().unwrap().len(), 3);
+    assert_eq!(graph["events"][1]["data"]["context"], late["context"]);
+}
+
+#[test]
+fn instruction_position_must_exist_as_a_pair() {
+    let f = Fixture::graph_task();
+    let old = f
+        .graph(
+            "instruct",
+            json!({"text":"old","revision":0,"seen_cursor":0}),
+        )
+        .unwrap();
+    f.graph(
+        "submit",
+        json!({"idempotency_key":"advance","base_revision":0,
+        "nodes":[Fixture::surface("confirm")]}),
+    )
+    .unwrap();
+    let before = f.graph("state", json!({})).unwrap();
+    for cursor in [json!(0), old["cursor"].clone()] {
+        let error = f
+            .graph(
+                "instruct",
+                json!({"text":"invalid","revision":1,"seen_cursor":cursor}),
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("revision and event cursor differ"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        f.graph("state", json!({})).unwrap()["cursor"],
+        before["cursor"]
+    );
+    let late = f
+        .graph(
+            "instruct",
+            json!({"text":"old view","revision":0,"seen_cursor":old["cursor"]}),
+        )
+        .unwrap();
+    assert_eq!(late["stale"], true);
+}
