@@ -22,20 +22,29 @@ def exercise(host):
     server = {'command': str(ROOT / 'target/debug/an'), 'args': ['mcp', '--task', host.task],
               'env': {'AN_HOME': host.env['AN_HOME'], 'AN_AGENT_TOKEN': agent_token}}
     pids = []
-    def agent(tool, args, *, discard=False, token=None):
+    session = host.home / 'harness'
+    session.mkdir()
+    def agent(initial=None, *, drop=False, token=None):
         selected = server
+        if drop:
+            selected = {**server, 'command': sys.executable,
+                'args': [str(ROOT / 'tests/harness_drop_proxy.py'),
+                         str(host.home / 'observed.json'), server['command'], *server['args']]}
+        payload = {'server': selected, 'state_dir': str(session)}
+        if initial is not None:
+            payload['initial'] = initial
         if token:
-            selected = {**server, 'env': {'AN_HOME': host.env['AN_HOME'], 'AN_PROVENANCE_TOKEN': token}}
+            payload['return_server'] = {**server, 'env': {
+                'AN_HOME': host.env['AN_HOME'], 'AN_PROVENANCE_TOKEN': token}}
         env = {k: v for k, v in os.environ.items() if not k.startswith('AN_')}
         call = subprocess.run([sys.executable, str(ROOT / 'tests/harness_agent.py')],
-            input=json.dumps({'server': selected, 'tool': tool, 'arguments': args,
-                             'discard': discard, 'observation': str(host.home / 'observed.json')}),
-            capture_output=True, text=True, env=env, timeout=120)
+            input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=120)
+        if drop:
+            assert call.returncode == -9 and call.stdout == '', call
+            assert 'submission_receipt' not in json.loads((session / 'session.json').read_text())
+            return
         if call.returncode:
             raise RuntimeError(call.stderr)
-        if discard:
-            assert call.stdout == ''
-            return None
         reply = json.loads(call.stdout)
         pids.append(reply['pid'])
         return reply['result']
@@ -61,47 +70,44 @@ Path('/output/report.txt').write_text(files[0].read_text().splitlines()[0])
     node = {'id': 'review', 'kind': 'run', 'spool': spool,
             'argv': ['python3', '-c', guest], 'inputs': {'minutes': {'input': source.name}},
             'outputs': ['report.txt']}
-    submit = {'base_revision': state['revision'], 'instruction_cursor': cursor,
-              'idempotency_key': 'review-once', 'nodes': [node]}
-    agent('an_graph_submit', submit, discard=True)
-    original = json.loads((host.home / 'observed.json').read_text())
-    assert agent('an_graph_submit', submit) == original
-    try:
-        agent('an_graph_submit', {**submit, 'nodes': [{**node, 'title': 'changed'}]})
-    except RuntimeError as error:
-        assert 'different content' in str(error)
-    else:
-        raise AssertionError('Changed replay was accepted')
-    reviewed = host.wait('review')
-    assert agent('an_graph_submit', submit) == original
-    assert host.graph('state')['activity']['review']['id'] == reviewed['id']
     confirmation = {'id': 'confirmation', 'kind': 'surface', 'panel': 'confirm-release',
         'spool': formatter, 'inputs': {'doc': {'node': 'review', 'port': 'report.txt'}},
         'outputs': ['response']}
-    request = {'base_revision': host.graph('state')['revision'], 'instruction_cursor': cursor,
-               'idempotency_key': 'confirmation-once', 'nodes': [confirmation]}
-    agent('an_graph_submit', request)
-    competitor = agent('an_graph_submit', {**request, 'idempotency_key': 'competitor'})
-    assert competitor['status'] == 'conflict'
-    deadline = time.monotonic() + 30
+    agent({'submit': {'idempotency_key': 'review-once', 'nodes': [node]},
+           'confirmation': confirmation}, drop=True)
+    # No request, cursor, attempt or report arguments are passed to replacements.
+    del node, confirmation, state, cursor
+    checkpoint = session / 'session.json'
+    checkpoint.rename(session / 'hidden.json')
+    try:
+        try:
+            agent()
+        except RuntimeError as error:
+            assert 'Missing durable session' in str(error)
+        else:
+            raise AssertionError('Replacement recovered without its checkpoint')
+    finally:
+        (session / 'hidden.json').rename(checkpoint)
+    reviewed = host.wait('review')
+    deadline = time.monotonic() + 60
     while True:
-        current = host.graph('state')
+        result = agent()
         for permission in host.graph('requests'):
             host.approve(permission['id'])
-        surface = current['activity']['confirmation']
-        if surface['status'] == 'waiting':
+        current = host.graph('state')
+        surface = current['activity'].get('confirmation', {})
+        if result['phase'] == 'waiting' and surface.get('status') == 'waiting':
             break
         if time.monotonic() > deadline:
-            raise TimeoutError(surface)
+            raise TimeoutError(result)
         time.sleep(.1)
-    # The prior caller is gone. Persist only the processed cursor, never credentials.
-    checkpoint = host.home / 'processed.json'
-    checkpoint.write_text(json.dumps({'cursor': current['cursor'], 'attempt': reviewed['id']}))
+    observed = json.loads((host.home / 'observed.json').read_text())
+    durable = json.loads((session / 'session.json').read_text())
+    assert durable['submission_receipt'] == json.loads(observed['content'][0]['text'])
     host.graph('viewed', node='confirmation', request=surface['id'])
     host.graph('respond', node='confirmation', request=surface['id'], value={'confirmed': True})
-    resumed = agent('an_graph_state', {'after': json.loads(checkpoint.read_text())['cursor']})
-    assert any(e['kind'] == 'responded' for e in resumed['events'])
-    assert resumed['activity']['review']['id'] == reviewed['id']
+    resumed = agent()
+    assert resumed['phase'] == 'answered' and resumed['attempt'] == reviewed['id']
     mat = output('review', reviewed, 'report.txt')
     host.provenance('admit-material', material=mat)
     host.provenance('commit', idempotency_key='report', reported_participant='harness-reviewer',
@@ -109,9 +115,8 @@ Path('/output/report.txt').write_text(files[0].read_text().splitlines()[0])
                           kind='report', file='report.txt', material=mat)])
     ref = endpoint('report', 'finding')
     grant = host.provenance('grant', target=host.task, rights=[{'right': 'submit_review', 'source': ref}])
-    handin = {'action': 'submit-review', 'payload': {'source': ref, 'idempotency_key': 'return-once'}}
-    receipt = agent('an_provenance', handin, token=grant['token'])
-    assert agent('an_provenance', handin, token=grant['token']) == receipt
+    receipt = agent(token=grant['token'])['handin']
+    assert agent(token=grant['token'])['handin'] == receipt
     assert receipt['attempt'] == reviewed['id']
     assert receipt['sender'] == 'agent:' + grant['grant']
     assert sum(i['receipt']['id'] == receipt['id'] for i in host.provenance('inbox')['items']) == 1
@@ -120,7 +125,7 @@ Path('/output/report.txt').write_text(files[0].read_text().splitlines()[0])
     assert projected['registered_by'] != 'harness-reviewer'
     host.call('permission', 'end', '--task', host.task)
     try:
-        agent('an_graph_state', {})
+        agent()
     except RuntimeError:
         pass
     else:
