@@ -8,4 +8,4 @@
 
 验收使用 `python3 tests/acceptance.py --group quick --check registry-upgrade --check provenance --check recorded-decisions --check notifications --check workspace --check reviews --check harness-recovery`。MCP 用例在同一会话中比较撤权前后相同决定请求的结果，并检查回执表。畸形授权用例检查授权记录和凭据索引均未增加。
 
-最终报告 `20261130T040527Z-c5219e6f` 的全部选定入口和清理检查通过。Rust 102 项通过、1 项忽略。首轮开发验收为 `20261130T040039Z-33997a47`，最终结论取自包含交回字段投影与新增断言的第二轮。本阶段本地完成，待审阅。
+最终报告 `20261130T040527Z-c5219e6f` 的全部选定入口和清理检查通过。Rust 102 项通过、1 项忽略。首轮开发验收为 `20261130T040039Z-33997a47`，最终结论取自包含交回字段投影与新增断言的第二轮。本阶段已审阅，本地提交为 `f4d4031`。

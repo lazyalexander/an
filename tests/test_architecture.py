@@ -62,9 +62,9 @@ class ArchitectureTests(unittest.TestCase):
             ("domain", "dependencies", ["not_a_dependency"]),
             ("domain", "negative_fixture", "src/store.rs"),
             ("core", "excluded_sources", ["src/provenance"]),
-            ("provenance", "entries", {"src/main.rs": "execute"}),
+            ("provenance", "entries", {"src/cli.rs": "execute"}),
             ("provenance", "adapter_api", ["authenticate"]),
-            ("provenance", "entries", {"src/main.rs": 7}),
+            ("provenance", "entries", {"src/cli.rs": 7}),
             ("workspace_inbox", "private_tables", ["pv_.*"]),
             ("grant_storage", "sources", [self.spec["grant_storage"]["adapter"]]),
         ):
@@ -86,12 +86,12 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_entry_rejects_bypasses_but_accepts_facade(self):
         api = self.spec["provenance"]
-        a.check_entry("provenance::execute(task, action, args)", api, "src/main.rs")
+        a.check_entry("provenance::execute(task, action, args)", api, "src/cli.rs")
         for code in ("provenance::execute(); provenance::query::trace();",
                      "use crate::provenance as pv; provenance::execute();",
                      'provenance::execute(); query("pv_block");'):
             with self.assertRaises(a.ContractError):
-                a.check_entry(code, api, "src/main.rs")
+                a.check_entry(code, api, "src/cli.rs")
 
     def test_sql_and_grant_fixtures_use_production_predicates(self):
         for section, check, good in (

@@ -9,8 +9,8 @@
 | 1：可执行治理 | 严格 TOML 契约、可测试边界检查、SQLite 构造入口限制、现有验收接入 | 已推送 `refactor/rust-governance@5d8f578`，未合入 dev；见[阶段报告](baselines/2026-11-30-governance-stage-one.md) |
 | 2：实例与执行 | instance/run 记录适配、状态转换、worker 结算及资源占用；保持锁与事务顺序 | 已推送 `refactor/rust-governance@1311c8d`，包含字符串解码审阅修正；见[阶段报告](baselines/2026-11-30-governance-stage-two.md) |
 | 3：任务图 | attempt 生命周期、清理后的目标状态、显式内部执行上下文；保持事件及恢复语义 | 已推送 `refactor/rust-governance@5270170`；见[阶段报告](baselines/2026-11-30-governance-stage-three.md) |
-| 4：授权与追溯 | 类型化授权记录传递、入口凭据与事务内动态权限检查分离、请求解析边界与可见性收敛 | 本地验收通过，待审阅；见[阶段报告](baselines/2026-11-30-governance-stage-four.md) |
-| 5：入口与收口 | CLI/MCP 职责整合、permission CLI 与领域逻辑分开、镜像布局解析与注册编排分开；完整验收 | 尚未开始 |
+| 4：授权与追溯 | 类型化授权记录传递、入口凭据与事务内动态权限检查分离、请求解析边界与可见性收敛 | 已审阅，本地提交 `f4d4031`；见[阶段报告](baselines/2026-11-30-governance-stage-four.md) |
+| 5：入口与收口 | CLI/MCP 职责整合、permission CLI 与领域逻辑分开、镜像布局解析与注册编排分开；完整验收 | 完整验收及审阅通过，获准推送 dev；见[阶段报告](baselines/2026-11-30-governance-stage-five.md) |
 
 每阶段先运行 quick，再按影响执行聚焦系统用例；持久化适配改动执行旧库升级检查。最终运行全部现有 system 和两组 benchmark 各五轮，与第一阶段前的完整基线比较；不设未经依据的性能门槛。
 

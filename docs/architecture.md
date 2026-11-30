@@ -43,3 +43,9 @@ The architecture checker rejects unknown/missing fields, invalid types, duplicat
 Production SQLite connections must go through `store::connect`. `Cargo.toml` denies Clippy's `disallowed_methods`, while `clippy.toml` lists all connection constructors audited against rusqlite 0.36, including raw-handle constructors. The factory has a function-local expectation; isolated test modules have explicit exceptions. Audit this list and `tests/fixtures/sqlite-constructors.rs` whenever rusqlite changes. This does not restrict all SQL access or replace transaction/authorization checks.
 
 `python3 tests/acceptance.py --check clippy` runs repository Clippy and compiles constructor fixtures to demonstrate rejection (including an imported alias) and legitimate factory/test exceptions. Plain `cargo clippy --offline --all-targets -- -D warnings` enforces the production policy but does not exercise the fixtures. The new checks use the existing local acceptance path; no remote CI is configured.
+
+## Backend entry points
+
+CLI parsing and dispatch live in [cli.rs](../src/cli.rs). Permission flags are translated by [the permission CLI](../src/permission/cli.rs), while the permission module owns authorization, locking, policy reads and transactions. MCP tool invocation lives in [the gateway](../src/mcp.rs), with downstream server registration and listing in [server.rs](../src/mcp/server.rs).
+
+[Layout parsing](../src/runtime/layout.rs) returns admission metadata and captured code separately. The [registration workflow](../src/runtime.rs) waits for export completion and cleans up its probe before committing the code revision and admission.
