@@ -15,12 +15,12 @@ pub(super) fn schedule(
         let run = get(db, "run", &attempt)?;
         state["evidence"] = json!({"run":attempt,"spool":run["spool"],"argv":run["argv"],"work":run["work"],"code":run["image_code"],"code_omissions":run["code_omissions"],"input":run["input"],"outputs":run["outputs"],"exit_code":run["exit_code"],"started_at":run["started_at"],"exited_at":run["exited_at"],"log":attempt});
         match field(&run, "status")? {
-            "running" | "cancel_pending" => state["status"] = json!(AttemptStatus::Running),
+            "running" | "cancel_pending" => AttemptStatus::Running.write(state),
             "completed" | "awaiting_publication" | "delivered" => {
                 if let Some(rev) = run["candidate"].as_str().or(run["output"].as_str()) {
                     state["outputs"] = project_run_outputs(db, &run, &attempt, rev)?;
                 }
-                state["status"] = json!(AttemptStatus::Done);
+                AttemptStatus::Done.write(state);
             }
             other => {
                 state["status"] = json!(other);
@@ -48,27 +48,15 @@ pub(super) fn schedule(
             );
             put(db, "graph", task, graph)?;
         }
-        instances::dispatch_locked(
-            db,
-            task,
-            "load",
-            &json!({"spool":node["spool"],"_parallel":true,"_driver":attempt}),
-            lock,
-        )?
+        instances::graph_load_locked(db, task, field(node, "spool")?, Some(&attempt), lock)?
     } else if let Some(id) = state["instance"].as_str() {
         get(db, "instance", id)?
     } else {
-        instances::dispatch_locked(
-            db,
-            task,
-            "load",
-            &json!({"spool":node["spool"],"_parallel":true}),
-            lock,
-        )?
+        instances::graph_load_locked(db, task, field(node, "spool")?, None, lock)?
     };
     state["instance"] = instance["id"].clone();
     if !instance["active"].is_null() {
-        state["status"] = json!(AttemptStatus::Queued);
+        AttemptStatus::Queued.write(state);
         return Ok(());
     }
     let mut inputs = json!({});
@@ -82,18 +70,24 @@ pub(super) fn schedule(
             private[token] = item.clone();
         }
     }
-    let result = instances::dispatch_locked(
+    let context = instances::GraphRunContext {
+        attempt: &attempt,
+        bindings: &private,
+        sources: &node["inputs"],
+        review_grant: node["review_grant"].as_str(),
+    };
+    let result = instances::graph_run_locked(
         db,
         task,
-        "run",
-        &json!({"instance":instance["id"],"argv":node["argv"],"outputs":node["outputs"],"inputs":inputs,"input_requests":state["requests"],"_graph_bindings":private,"_graph_sources":node["inputs"],"_graph_run":attempt,"_review_grant":node["review_grant"]}),
+        &json!({"instance":instance["id"],"argv":node["argv"],"outputs":node["outputs"],"inputs":inputs,"input_requests":state["requests"]}),
+        &context,
         lock,
     )?;
     if let Some(request) = result["request_id"].as_str() {
         state["requests"][field(&result, "port")?] = json!(request);
-        state["status"] = json!(AttemptStatus::PermissionRequired);
+        AttemptStatus::PermissionRequired.write(state);
     } else {
-        state["status"] = json!(AttemptStatus::Running);
+        AttemptStatus::Running.write(state);
         state["run"] = json!(attempt);
     }
     Ok(())

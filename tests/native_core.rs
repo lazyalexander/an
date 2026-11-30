@@ -2052,3 +2052,33 @@ fn instruction_position_must_exist_as_a_pair() {
         .unwrap();
     assert_eq!(late["stale"], true);
 }
+
+#[test]
+fn invalid_cleanup_target_preserves_durable_attempt_and_events() {
+    let f = Fixture::graph_task();
+    for target in [
+        json!(null),
+        json!({"done":null}),
+        json!("future"),
+        json!("running"),
+    ] {
+        let graph = json!({"revision":1,"nodes":{"job":{"id":"job","kind":"expand","spool":"demo"}},
+            "events":[],"activity":{"job":{"id":"attempt","status":"cleanup_pending","after_cleanup":target,"extension":{"keep":true}}}});
+        f.insert("graph", "task", graph.clone());
+        for _ in 0..2 {
+            let error = f.graph("state", json!({})).unwrap_err();
+            assert!(
+                error.contains("job") && error.contains("attempt"),
+                "{error}"
+            );
+            let saved: String =
+                f.db.query_row(
+                    "SELECT body FROM objects WHERE kind='graph' AND id='task'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), graph);
+        }
+    }
+}

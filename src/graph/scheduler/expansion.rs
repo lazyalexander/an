@@ -31,7 +31,7 @@ pub(super) fn accept_expansion(
         )?,
     )? {
         state["proposal_request"] = request["request_id"].clone();
-        state["status"] = json!(AttemptStatus::PermissionRequired);
+        AttemptStatus::PermissionRequired.write(state);
         graph["activity"][id] = state.clone();
         event(graph, "host", "proposal_permission_required", id, json!({}));
         put(&tx, "graph", task, graph)?;

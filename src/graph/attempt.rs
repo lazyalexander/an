@@ -24,6 +24,49 @@ pub(super) enum AttemptStatus {
     Unrecognized,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CleanupTarget {
+    Done,
+    Failed,
+    Cancelled,
+    AuthorizationExpired,
+}
+
+impl CleanupTarget {
+    pub(super) fn read(activity: &Value) -> Result<Self> {
+        match activity["after_cleanup"].as_str() {
+            Some("done") => Ok(Self::Done),
+            Some("failed") => Ok(Self::Failed),
+            Some("cancelled") => Ok(Self::Cancelled),
+            Some("authorization_expired") => Ok(Self::AuthorizationExpired),
+            _ => anyhow::bail!("Invalid cleanup target for attempt {}", activity["id"]),
+        }
+    }
+
+    fn status(self) -> AttemptStatus {
+        match self {
+            Self::Done => AttemptStatus::Done,
+            Self::Failed => AttemptStatus::Failed,
+            Self::Cancelled => AttemptStatus::Cancelled,
+            Self::AuthorizationExpired => AttemptStatus::AuthorizationExpired,
+        }
+    }
+}
+
+pub(super) fn resume_cleanup(activity: &mut Value) -> Result<()> {
+    let target = CleanupTarget::read(activity)?;
+    activity["status"] = json!(target.status());
+    activity["after_cleanup"] = Value::Null;
+    Ok(())
+}
+
+pub(super) fn defer_cleanup(activity: &mut Value, target: AttemptStatus) -> Result<()> {
+    anyhow::ensure!(target.needs_driver_cleanup(), "Invalid cleanup transition");
+    activity["after_cleanup"] = json!(target);
+    activity["status"] = json!(AttemptStatus::CleanupPending);
+    Ok(())
+}
+
 pub(super) fn queued(number: u64) -> Value {
     json!({"id":uid(), "attempt":number, "status":AttemptStatus::Queued})
 }
@@ -37,8 +80,20 @@ pub(super) fn next(activity: &Value) -> Result<Value> {
 }
 
 impl AttemptStatus {
+    pub(super) fn write(self, activity: &mut Value) {
+        activity["status"] = json!(self);
+    }
+
     pub(super) fn of(activity: &Value) -> Self {
-        Self::deserialize(&activity["status"]).unwrap_or(Self::Unrecognized)
+        activity["status"]
+            .as_str()
+            .and_then(|status| {
+                Self::deserialize(
+                    serde::de::value::StrDeserializer::<serde::de::value::Error>::new(status),
+                )
+                .ok()
+            })
+            .unwrap_or(Self::Unrecognized)
     }
 
     pub(super) fn can_advance(self, paused: bool) -> bool {
@@ -90,6 +145,43 @@ impl AttemptStatus {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn malformed_states_and_cleanup_targets_cannot_complete() {
+        for raw in [
+            json!({"done":null}),
+            json!({"failed":null}),
+            json!(null),
+            json!(7),
+            json!([]),
+            json!("future"),
+        ] {
+            let mut record = json!({"id":"a","status":raw,"extra":true});
+            assert_eq!(AttemptStatus::of(&record), AttemptStatus::Unrecognized);
+            assert!(!AttemptStatus::of(&record).allows_task_close());
+            record["status"] = json!("cleanup_pending");
+            record["after_cleanup"] = raw;
+            let original = record.clone();
+            assert!(resume_cleanup(&mut record).is_err());
+            assert_eq!(record, original);
+        }
+        let mut missing = json!({"id":"a","status":"cleanup_pending"});
+        assert!(resume_cleanup(&mut missing).is_err());
+        for target in [
+            AttemptStatus::Done,
+            AttemptStatus::Failed,
+            AttemptStatus::Cancelled,
+            AttemptStatus::AuthorizationExpired,
+        ] {
+            let mut record = json!({"id":"a","extra":true});
+            defer_cleanup(&mut record, target).unwrap();
+            assert_eq!(AttemptStatus::of(&record), AttemptStatus::CleanupPending);
+            resume_cleanup(&mut record).unwrap();
+            assert_eq!(AttemptStatus::of(&record), target);
+            assert!(record["after_cleanup"].is_null());
+            assert_eq!(record["extra"], true);
+        }
+    }
 
     #[test]
     fn unknown_and_pending_attempts_have_distinct_recovery_policies() {

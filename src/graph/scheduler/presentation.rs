@@ -44,7 +44,7 @@ pub(super) fn schedule(
             tx.execute_batch("ROLLBACK TO graph_access")?;
             put(&tx, "request", id, &row)?;
             state["requests"][name] = json!(id);
-            state["status"] = json!(AttemptStatus::PermissionRequired);
+            AttemptStatus::PermissionRequired.write(state);
             tx.commit()?;
             return Ok(());
         }
@@ -90,9 +90,9 @@ pub(super) fn schedule(
         crate::provenance::publication::publish(&tx, task, node, &record)?;
         put(&tx, "graph_delivery", &attempt, &record)?;
         state["delivery"] = json!(attempt);
-        state["status"] = json!(AttemptStatus::Done);
+        AttemptStatus::Done.write(state);
     } else {
-        state["status"] = json!(AttemptStatus::Waiting);
+        AttemptStatus::Waiting.write(state);
     }
     // Commit permission consumption with its result, even across a process exit.
     put(&tx, "graph_ready", &attempt, state)?;

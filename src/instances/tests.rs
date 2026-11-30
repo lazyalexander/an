@@ -231,16 +231,25 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
         "legacy",
         &json!({"task":"t","spool":"dest","status":"unknown"}),
     )?;
-    let blocked = submit(&mut db, "t", &editable, &mut i, &args, &manifest, fail).unwrap_err();
+    let blocked = submit(
+        &mut db,
+        "t",
+        &editable,
+        &mut i,
+        (&args).into(),
+        &manifest,
+        fail,
+    )
+    .unwrap_err();
     assert!(blocked.to_string().contains("legacy run"));
     let mut missing = args.clone();
     missing["inputs"].as_object_mut().unwrap().remove("c");
-    assert!(submit(&mut db, "t", &t, &mut i, &missing, &manifest, fail).is_err());
+    assert!(submit(&mut db, "t", &t, &mut i, (&missing).into(), &manifest, fail).is_err());
     let mut invalid = args.clone();
     invalid["inputs"]["extra"] = json!("second");
-    assert!(submit(&mut db, "t", &t, &mut i, &invalid, &manifest, fail).is_err());
+    assert!(submit(&mut db, "t", &t, &mut i, (&invalid).into(), &manifest, fail).is_err());
     for name in ["b", "c"] {
-        let pending = submit(&mut db, "t", &t, &mut i, &args, &manifest, fail)?;
+        let pending = submit(&mut db, "t", &t, &mut i, (&args).into(), &manifest, fail)?;
         assert_eq!(pending["port"], name);
         let id = string(&pending, "request_id")?;
         let mut request = get(&db, "request", id)?;
@@ -251,7 +260,7 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
         let first = string(&args["input_requests"], "b")?;
         assert_eq!(get(&db, "request", first)?["state"], "once");
     }
-    let failed = submit(&mut db, "t", &t, &mut i, &args, &manifest, fail)?;
+    let failed = submit(&mut db, "t", &t, &mut i, (&args).into(), &manifest, fail)?;
     let run = get(&db, "run", failed.as_str().unwrap())?;
     assert_eq!(run["status"], "failed");
     let mut log_args = json!({"run":failed});
@@ -279,7 +288,7 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
         );
     }
     let launch = |_: &str, _: &File| Command::new("/usr/bin/true").spawn();
-    let accepted = submit(&mut db, "t", &t, &mut i, &args, &manifest, launch)?;
+    let accepted = submit(&mut db, "t", &t, &mut i, (&args).into(), &manifest, launch)?;
     let run = get(&db, "run", accepted.as_str().unwrap())?;
     assert_eq!(
         get(&db, "revision", string(&run, "input")?)?,
@@ -303,4 +312,22 @@ fn completed_child_is_reaped_while_parent_remains_alive() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("worker was not reaped");
+}
+
+#[test]
+fn public_arguments_cannot_supply_graph_context() {
+    for key in [
+        "_graph_run",
+        "_graph_bindings",
+        "_graph_sources",
+        "_review_grant",
+        "_driver",
+        "_parallel",
+    ] {
+        let args = json!({key:"forged"});
+        for operation in ["load", "run"] {
+            let error = super::dispatch("missing-task", operation, &args).unwrap_err();
+            assert_eq!(error.to_string(), "Reserved instance argument");
+        }
+    }
 }

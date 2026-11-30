@@ -11,18 +11,35 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 
+pub(super) struct SubmitRequest<'a> {
+    pub args: &'a Value,
+    pub graph: Option<&'a super::GraphRunContext<'a>>,
+}
+
+#[cfg(test)]
+impl<'a> From<&'a Value> for SubmitRequest<'a> {
+    fn from(args: &'a Value) -> Self {
+        Self { args, graph: None }
+    }
+}
+
 pub(super) fn submit(
     db: &mut Connection,
     task: &str,
     t: &Value,
     i: &mut Value,
-    args: &Value,
+    request: SubmitRequest<'_>,
     manifest: &Value,
     launch: impl FnOnce(&str, &File) -> std::io::Result<std::process::Child>,
 ) -> Result<Value> {
+    let SubmitRequest { args, graph } = request;
+    let graph_attempt = graph.map(|g| g.attempt);
+    let graph_bindings = graph.map(|g| g.bindings).unwrap_or(&Value::Null);
+    let graph_sources = graph.map(|g| g.sources).unwrap_or(&Value::Null);
+    let review_grant = graph.and_then(|g| g.review_grant);
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let spool = string(i, "spool")?;
-    if args["_graph_run"].is_string() {
+    if graph.is_some() {
         permission::current(&tx, task)?;
     }
     ensure!(instance::ready(i), "Instance is not ready");
@@ -52,14 +69,14 @@ pub(super) fn submit(
     let mut files = json!({});
     let mut provenance_inputs = json!({});
     let mut input_stamp = Value::Null;
-    if !bindings.is_empty() || args["_graph_run"].is_string() {
+    if !bindings.is_empty() || graph.is_some() {
         input_stamp = permission::stamp(&tx, task)?;
     }
     // Roll back approval consumption if a later port still needs a decision.
     tx.execute_batch("SAVEPOINT input_decisions")?;
     for (port, source) in bindings {
         let mut producer = Value::Null;
-        let (rev, flow) = if let Some(binding) = args["_graph_bindings"].get(source) {
+        let (rev, flow) = if let Some(binding) = graph_bindings.get(source) {
             producer = binding
                 .get("run")
                 .or(binding.get("attempt"))
@@ -116,7 +133,7 @@ pub(super) fn submit(
             )
         };
         if let Some(flow) = flow {
-            let operation = if args["_graph_bindings"]
+            let operation = if graph_bindings
                 .get(source)
                 .is_some_and(|b| !b["spool"].is_null())
             {
@@ -139,27 +156,26 @@ pub(super) fn submit(
             if let Some(id) = request {
                 decisions.push((id, get(&tx, "request", id)?));
             }
-            let selected = args["_graph_bindings"]
+            let selected = graph_bindings
                 .get(source)
                 .and_then(|binding| binding["blocks"].as_array());
             let pending = if let Some(blocks) = selected {
                 ensure!(
                     i["dedicated"] == true
                         && i["owner"].is_string()
-                        && i["owner"] == args["_graph_run"],
+                        && i["owner"] == json!(graph_attempt),
                     "Selected blocks require an isolated review instance"
                 );
                 let flows: Vec<_> = blocks
                     .iter()
                     .map(|block| json!(["block_input", block, spool]))
                     .collect();
-                let parent = args["_review_grant"]
-                    .as_str()
+                let parent = review_grant
                     .map(|id| crate::workspace::follow_up::active_grant(&tx, task, &json!(id)))
                     .transpose()?;
                 let approval = parent.as_ref().and_then(|p| p["review_approval"].as_str());
                 let scope = json!([blocks, spool, rev]);
-                let attempt = string(args, "_graph_run")?;
+                let attempt = graph_attempt.context("Missing graph attempt")?;
                 match approval {
                     Some(prior)
                         if !crate::workspace::follow_up::approval_available(
@@ -196,9 +212,9 @@ pub(super) fn submit(
                         approval,
                     )?,
                 }
-            } else if let Some(reference) = port.and_then(|name| args["_graph_sources"].get(name)) {
+            } else if let Some(reference) = port.and_then(|name| graph_sources.get(name)) {
                 let input = json!({"source":source,"revision":rev});
-                let binding = args["_graph_bindings"].get(source).unwrap_or(&input);
+                let binding = graph_bindings.get(source).unwrap_or(&input);
                 let route = crate::intent::graph_route(&tx, operation, reference, spool, binding)?;
                 permission::graph_gate(&tx, task, operation, scope, details, request, flow, route)?
             } else {
@@ -218,10 +234,7 @@ pub(super) fn submit(
         }
         provenance_inputs[port.unwrap_or("input")] =
             json!({"revision":rev,"run":producer,"source":t["inputs"].get(source).map(|_|source)});
-        if let Some(blocks) = args["_graph_bindings"]
-            .get(source)
-            .and_then(|b| b.get("blocks"))
-        {
+        if let Some(blocks) = graph_bindings.get(source).and_then(|b| b.get("blocks")) {
             provenance_inputs[port.unwrap_or("input")]["blocks"] = blocks.clone();
         }
         let input = get(&tx, "revision", rev.as_str().context("Invalid revision")?)?;
@@ -236,10 +249,7 @@ pub(super) fn submit(
         }
     }
     let inp = revision(&tx, &files)?;
-    let id = args["_graph_run"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(uid);
+    let id = graph_attempt.map(str::to_owned).unwrap_or_else(uid);
     let dir = root()?.join("runs").join(&id);
     fs::create_dir_all(&dir)?;
     // An interrupted reservation can leave a directory before its transaction commits.
@@ -254,14 +264,14 @@ pub(super) fn submit(
         used["used"] = json!(id);
         put(&tx, "handoff", key, &used)?;
     }
-    if args["_graph_run"].is_string() {
-        if let Some(parent) = args["_review_grant"].as_str() {
+    if graph.is_some() {
+        if let Some(parent) = review_grant {
             r["review_grant"] = json!(parent);
             if !retry_approvals.is_empty() {
                 r["retry_approvals"] = json!(retry_approvals);
             }
         }
-        r["graph_bindings"] = args["_graph_bindings"].clone();
+        r["graph_bindings"] = graph_bindings.clone();
         let digest = spool.rsplit_once('@').context("Invalid admitted image")?.1;
         let image = get(&tx, "admission", digest)?;
         r["image_code"] = image["code_revision"].clone();

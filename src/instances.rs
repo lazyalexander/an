@@ -103,6 +103,61 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     let lock = lock(&db, task)?;
     dispatch_locked(&mut db, task, op, args, &lock)
 }
+pub(crate) struct GraphRunContext<'a> {
+    pub attempt: &'a str,
+    pub bindings: &'a Value,
+    pub sources: &'a Value,
+    pub review_grant: Option<&'a str>,
+}
+
+#[derive(Default)]
+struct Invocation<'a> {
+    parallel: bool,
+    driver: Option<&'a str>,
+    graph: Option<&'a GraphRunContext<'a>>,
+}
+
+pub(crate) fn graph_load_locked(
+    db: &mut Connection,
+    task: &str,
+    spool: &str,
+    driver: Option<&str>,
+    lock: &File,
+) -> Result<Value> {
+    dispatch_context(
+        db,
+        task,
+        "load",
+        &json!({"spool":spool}),
+        lock,
+        Invocation {
+            parallel: true,
+            driver,
+            graph: None,
+        },
+    )
+}
+
+pub(crate) fn graph_run_locked(
+    db: &mut Connection,
+    task: &str,
+    args: &Value,
+    context: &GraphRunContext<'_>,
+    lock: &File,
+) -> Result<Value> {
+    dispatch_context(
+        db,
+        task,
+        "run",
+        args,
+        lock,
+        Invocation {
+            graph: Some(context),
+            ..Invocation::default()
+        },
+    )
+}
+
 pub(crate) fn dispatch_locked(
     db: &mut Connection,
     task: &str,
@@ -110,6 +165,18 @@ pub(crate) fn dispatch_locked(
     args: &Value,
     lock: &File,
 ) -> Result<Value> {
+    dispatch_context(db, task, op, args, lock, Invocation::default())
+}
+
+fn dispatch_context(
+    db: &mut Connection,
+    task: &str,
+    op: &str,
+    args: &Value,
+    lock: &File,
+    context: Invocation<'_>,
+) -> Result<Value> {
+    let graph_attempt = context.graph.map(|g| g.attempt);
     let t = get(db, "task", task)?;
     if t["closed"] == true {
         ensure!(
@@ -133,8 +200,8 @@ pub(crate) fn dispatch_locked(
                 &t,
                 string(args, "spool")?,
                 lock,
-                args["_parallel"] == true,
-                args["_driver"].as_str(),
+                context.parallel,
+                context.driver,
             )
         }
         "skill" => {
@@ -169,7 +236,7 @@ pub(crate) fn dispatch_locked(
             .context("Load the spool first")?
     };
     if op == "run" && i["dedicated"] == true {
-        if i["owner"].is_null() && args["_graph_run"].is_string() {
+        if i["owner"].is_null() && graph_attempt.is_some() {
             // Upgrade previously reserved instances only from durable graph ownership.
             let graph = get(db, "graph", task)?;
             ensure!(
@@ -179,16 +246,16 @@ pub(crate) fn dispatch_locked(
                         |activity| activity
                             .iter()
                             .any(|(node, a)| graph["nodes"][node]["kind"] == "expand"
-                                && a["id"] == args["_graph_run"]
+                                && a["id"] == json!(graph_attempt)
                                 && a["instance"] == i["id"])
                     ),
                 "Missing driver reservation"
             );
-            i["owner"] = args["_graph_run"].clone();
+            i["owner"] = json!(graph_attempt);
             save(db, "instance", &i)?;
         }
         ensure!(
-            i["owner"].is_string() && i["owner"] == args["_graph_run"],
+            i["owner"].is_string() && i["owner"] == json!(graph_attempt),
             "Instance reserved for driver"
         );
     }
@@ -221,7 +288,10 @@ pub(crate) fn dispatch_locked(
         task,
         &t,
         &mut i,
-        args,
+        submission::SubmitRequest {
+            args,
+            graph: context.graph,
+        },
         &admission["manifest"],
         spawn_worker,
     )

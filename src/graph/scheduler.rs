@@ -83,7 +83,7 @@ pub(super) fn advance(
                     .as_str()
                     .is_some_and(|id| graph["activity"][id]["status"] == "superseded");
                 if run["status"] == "superseded" || continuation_superseded {
-                    state["status"] = json!(AttemptStatus::Superseded);
+                    AttemptStatus::Superseded.write(&mut state);
                     graph["activity"][id] = state;
                     event(graph, "host", "superseded", id, json!({"save_node":saver}));
                     put(db, "graph", task, graph)?;
@@ -93,7 +93,7 @@ pub(super) fn advance(
                         .context("Missing saved version")?
                         .clone();
                     state["outputs"]["document"] = saved.clone();
-                    state["status"] = json!(AttemptStatus::Done);
+                    AttemptStatus::Done.write(&mut state);
                     graph["activity"][id] = state.clone();
                     event(
                         graph,
@@ -124,9 +124,10 @@ pub(super) fn advance(
                 if run["status"] != "cancelled" {
                     continue;
                 }
-                state["status"] = json!(AttemptStatus::Cancelled);
+                AttemptStatus::Cancelled.write(&mut state);
             } else if state["status"] == "cleanup_pending" {
-                state["status"] = state["after_cleanup"].take();
+                attempt::resume_cleanup(&mut state)
+                    .with_context(|| format!("Invalid cleanup state for node {id}"))?;
             } else {
                 // Paused tasks still observe work that may already be running.
                 if !AttemptStatus::of(&state).can_advance(paused(graph)) {
@@ -147,11 +148,11 @@ pub(super) fn advance(
                     if let Some(limit) =
                         error.downcast_ref::<crate::engine::capacity::InstanceLimit>()
                     {
-                        state["status"] = json!(AttemptStatus::Queued);
+                        AttemptStatus::Queued.write(&mut state);
                         state["waiting_reason"] =
                             json!({"reason":"instance_capacity","limit":limit.0});
                     } else {
-                        state["status"] = json!(AttemptStatus::Failed);
+                        AttemptStatus::Failed.write(&mut state);
                         state["error"] = json!(error.to_string());
                     }
                 }
@@ -173,8 +174,8 @@ pub(super) fn advance(
                             lock,
                         )?;
                         if settled["status"] != "unloaded" {
-                            state["after_cleanup"] = state["status"].take();
-                            state["status"] = json!(AttemptStatus::CleanupPending);
+                            let target = AttemptStatus::of(&state);
+                            attempt::defer_cleanup(&mut state, target)?;
                         }
                     } else {
                         ensure!(state["status"] != "done", "Missing driver instance");
@@ -185,7 +186,7 @@ pub(super) fn advance(
                         if permission::current(db, task).is_err() {
                             return Ok(());
                         }
-                        state["status"] = json!(AttemptStatus::Failed);
+                        AttemptStatus::Failed.write(&mut state);
                         state["error"] = json!(error.to_string());
                     }
                 }

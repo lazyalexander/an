@@ -1,6 +1,6 @@
 # Rust 治理重构：第二阶段
 
-基于已推送的 `refactor/rust-governance@5d8f578867425e61bdca1b240cefaf162e95d1c4`。本阶段已完成本地实现与验收，尚未提交，等待用户审阅。第三阶段尚未开始。
+基于已推送的 `refactor/rust-governance@5d8f578867425e61bdca1b240cefaf162e95d1c4`。本阶段及后续字符串解码审阅修正已获批准，并以 `1311c8d` 推送至重构分支。第三阶段进度见分阶段计划。
 
 ## 实际改动
 

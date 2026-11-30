@@ -116,22 +116,21 @@ fn request_stop(tx: &Connection, task: &str, graph: &mut Value) -> Result<StopPl
         }
         if AttemptStatus::of(state).can_stop() {
             if plan.runs.contains(&attempt) {
-                state["status"] = json!(AttemptStatus::CancelPending);
+                AttemptStatus::CancelPending.write(state);
                 continue;
             }
             if state["instance"]
                 .as_str()
                 .is_some_and(|i| plan.drivers.iter().any(|d| d == i))
             {
-                state["status"] = json!(AttemptStatus::CleanupPending);
-                state["after_cleanup"] = json!(AttemptStatus::Cancelled);
+                super::attempt::defer_cleanup(state, AttemptStatus::Cancelled)?;
                 continue;
             }
             state
                 .as_object_mut()
                 .context("Invalid activity")?
                 .remove("waiting_reason");
-            state["status"] = json!(AttemptStatus::Cancelled);
+            AttemptStatus::Cancelled.write(state);
             plan.cancelled_nodes.push(id.clone());
         }
     }
