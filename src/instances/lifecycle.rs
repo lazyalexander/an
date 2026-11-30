@@ -1,3 +1,4 @@
+use super::records::{instance, run, RunStatus};
 use super::{items, path, save, string};
 use crate::engine::{
     apple, capacity, observe, storage, InstanceIntent, InstanceStatus, Termination,
@@ -14,12 +15,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Called in the same transaction as task closure. A later finish can retry cleanup.
 pub(crate) fn request_task_unload(db: &Connection, task: &str) -> Result<()> {
     for mut instance in items(db, "instance", task)? {
-        if instance["status"] != "unloaded" {
+        if instance::status(&instance) != Some(InstanceStatus::Unloaded) {
             ensure!(
-                instance["active"].is_null(),
+                instance::idle(&instance),
                 "Settle the active instance before closing"
             );
-            instance["intent"] = json!("unload");
+            instance::set_intent(&mut instance, InstanceIntent::Unload);
             save(db, "instance", &instance)?;
         }
     }
@@ -29,9 +30,11 @@ pub(crate) fn request_task_unload(db: &Connection, task: &str) -> Result<()> {
 pub(crate) fn finish_unloads(db: &mut Connection, task: &str, lock: &File) -> Result<Value> {
     let mut pending = Vec::new();
     for mut instance in items(db, "instance", task)? {
-        if instance["status"] != "unloaded" && instance["intent"] == "unload" {
+        if instance::status(&instance) != Some(InstanceStatus::Unloaded)
+            && InstanceIntent::recorded(&instance) == Some(InstanceIntent::Unload)
+        {
             reconcile(db, &mut instance, lock)?;
-            if instance["status"] != "unloaded" {
+            if instance::status(&instance) != Some(InstanceStatus::Unloaded) {
                 pending.push(instance["id"].clone());
             }
         }
@@ -43,7 +46,7 @@ pub(crate) fn finish_unloads(db: &mut Connection, task: &str, lock: &File) -> Re
 }
 
 pub(super) fn reconcile(db: &mut Connection, i: &mut Value, f: &File) -> Result<Termination> {
-    if i["status"] == "unloaded" {
+    if instance::status(i) == Some(InstanceStatus::Unloaded) {
         return Ok(
             if InstanceIntent::recorded(i).is_some_and(InstanceIntent::is_shutdown) {
                 Termination::Confirmed
@@ -60,17 +63,16 @@ pub(super) fn reconcile(db: &mut Connection, i: &mut Value, f: &File) -> Result<
             .append(true)
             .open(root()?.join("runs").join(id).join("lease"))?;
         let mut run = get(db, "run", id)?;
-        if lease.try_lock().is_ok() && run["status"] == "running" {
-            run["status"] = json!("unknown");
+        if lease.try_lock().is_ok() && run::status(&run) == Some(RunStatus::Running) {
+            run::worker_lost(&mut run);
             save(db, "run", &run)?;
         }
     }
     let settled = crate::engine::settle(i, f, actual)?;
-    i["status"] = json!(settled.status);
+    instance::set_status(i, settled.status);
     if settled.status == InstanceStatus::Unloaded {
         if let Err(e) = storage::remove(&path(i)?, f) {
-            i["status"] = json!("cleanup_pending");
-            i["intent"] = json!("unload");
+            instance::needs_cleanup(i, InstanceIntent::Unload);
             i["error"] = json!(e.to_string());
         }
     }
@@ -90,16 +92,16 @@ pub(super) fn save_observation(
     if termination == Termination::Confirmed {
         if let Some(id) = i["unsettled_capacity"].as_str() {
             capacity::release(&tx, id)?;
-            i["unsettled_capacity"] = Value::Null;
+            instance::clear_retained_capacity(i);
         }
         if let Some(id) = i["active"].as_str() {
             let mut r = get(&tx, "run", id)?;
             if r["capacity_managed"] == true {
                 capacity::release(&tx, id)?;
             }
-            r["status"] = json!("cancelled");
+            run::set_status(&mut r, RunStatus::Cancelled);
             save(&tx, "run", &r)?;
-            i["active"] = Value::Null;
+            instance::clear_active(i);
         }
     }
     save(&tx, "instance", i)?;
@@ -131,13 +133,17 @@ pub(super) fn load(
         None
     };
     for mut i in items(db, "instance", task)? {
-        if i["spool"] != image || i["status"] == "unloaded" || dedicated || i["dedicated"] == true {
+        if i["spool"] != image
+            || instance::status(&i) == Some(InstanceStatus::Unloaded)
+            || dedicated
+            || i["dedicated"] == true
+        {
             continue;
         }
         reconcile(db, &mut i, f)?;
-        if i["status"] == "running" {
+        if instance::status(&i) == Some(InstanceStatus::Running) {
             if parallel
-                && (!i["active"].is_null()
+                && (!instance::idle(&i)
                     || graph
                         .as_ref()
                         .and_then(|g| g["activity"].as_object())
@@ -158,13 +164,13 @@ pub(super) fn load(
             );
             return Ok(i);
         }
-        if i["status"] == "stopped" && i["active"].is_null() {
-            i["intent"] = json!("unload");
+        if instance::status(&i) == Some(InstanceStatus::Stopped) && instance::idle(&i) {
+            instance::set_intent(&mut i, InstanceIntent::Unload);
             save(db, "instance", &i)?;
             reconcile(db, &mut i, f)?;
         }
         ensure!(
-            i["status"] == "unloaded",
+            instance::status(&i) == Some(InstanceStatus::Unloaded),
             "Resolve previous instance before loading"
         );
     }
@@ -178,12 +184,12 @@ pub(super) fn load(
         );
         reconcile(db, &mut prior, f)?;
         ensure!(
-            prior["status"] == "running",
+            instance::status(&prior) == Some(InstanceStatus::Running),
             "Reserved driver did not start"
         );
         return Ok(prior);
     }
-    let mut i = json!({"id":id,"name":format!("an-{id}"),"task":task,"spool":image,"platform":platform,"status":"loading","dedicated":dedicated,"owner":owner,"intent":"load","active":null});
+    let mut i = json!({"id":id,"name":format!("an-{id}"),"task":task,"spool":image,"platform":platform,"status":InstanceStatus::Loading,"dedicated":dedicated,"owner":owner,"intent":InstanceIntent::Load,"active":null});
     let config = crate::config::load()?;
     let disk_mib = config.limit("instance_disk_mib");
     i["disk_mib"] = json!(disk_mib);
@@ -207,13 +213,16 @@ pub(super) fn load(
         Ok(())
     })();
     if let Err(e) = setup {
-        i["intent"] = json!("unload");
+        instance::set_intent(&mut i, InstanceIntent::Unload);
         i["error"] = json!(e.to_string());
         save(db, "instance", &i)?;
         reconcile(db, &mut i, f)?;
         bail!("Failed to load {id}: {e}")
     }
     reconcile(db, &mut i, f)?;
-    ensure!(i["status"] == "running", "Instance failed to start: {i}");
+    ensure!(
+        instance::status(&i) == Some(InstanceStatus::Running),
+        "Instance failed to start: {i}"
+    );
     Ok(i)
 }

@@ -1,4 +1,5 @@
 use super::lifecycle::reconcile;
+use super::records::{instance, run, RunStatus};
 use super::{can_cancel_run, owned, save, string};
 use crate::engine::{capacity, InstanceIntent, Termination};
 use crate::store::{get, hash, put, root, uid};
@@ -19,7 +20,7 @@ pub(super) fn publish(
     let id = string(args, "run")?;
     let mut r = owned(db, task, id)?;
     ensure!(
-        r["status"] == "awaiting_publication",
+        run::status(&r) == Some(RunStatus::AwaitingPublication),
         "Expected private candidate"
     );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -60,7 +61,7 @@ pub(super) fn publish(
         json!({"handoff":key})
     } else {
         r["output"] = r.as_object_mut().unwrap().remove("candidate").unwrap();
-        r["status"] = json!("delivered");
+        run::set_status(&mut r, RunStatus::Delivered);
         save(&tx, "run", &r)?;
         json!({"run":id,"status":"delivered"})
     };
@@ -120,15 +121,15 @@ pub(super) fn status(
     let id = string(args, "run")?;
     let mut r = owned(db, task, id)?;
     if r.get("instance").is_none() {
-        if action == RunAction::Cancel && r["status"] == "running" {
-            r["status"] = json!("cancel_pending");
+        if action == RunAction::Cancel && run::status(&r) == Some(RunStatus::Running) {
+            run::set_status(&mut r, RunStatus::CancelPending);
         }
-        if matches!(r["status"].as_str(), Some("running" | "cancel_pending")) {
+        if run::watch_legacy_worker(&r) {
             if let Some(pid) = r["worker_pid"].as_i64() {
                 if unsafe { libc::kill(pid as i32, 0) } < 0
                     && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
                 {
-                    r["status"] = json!("unknown");
+                    run::set_status(&mut r, RunStatus::Unknown);
                 }
             }
         }
@@ -136,30 +137,27 @@ pub(super) fn status(
         return Ok(r);
     }
     let mut i = get(db, "instance", string(&r, "instance")?)?;
-    if action == RunAction::Cancel
-        && matches!(r["status"].as_str(), Some("running" | "unknown"))
-        && can_cancel_run(&i, id)
-    {
+    if action == RunAction::Cancel && run::can_request_cancel(&r) && can_cancel_run(&i, id) {
         let tx = db.transaction()?;
         if InstanceIntent::recorded(&i) == Some(InstanceIntent::Load) {
-            i["intent"] = json!(InstanceIntent::Stop);
+            instance::set_intent(&mut i, InstanceIntent::Stop);
             save(&tx, "instance", &i)?;
         }
-        r["status"] = json!("cancel_pending");
+        run::set_status(&mut r, RunStatus::CancelPending);
         save(&tx, "run", &r)?;
         tx.commit()?;
     }
     let termination = reconcile(db, &mut i, lock)?;
     let mut r = owned(db, task, id)?;
-    if r["status"] == "cancel_pending"
-        && i["active"].is_null()
+    if run::status(&r) == Some(RunStatus::CancelPending)
+        && instance::idle(&i)
         && termination == Termination::Confirmed
     {
-        r["status"] = json!("cancelled");
+        run::set_status(&mut r, RunStatus::Cancelled);
         put(db, "run", id, &r)?;
     }
     let mut status = json!({"id":id,"status":r["status"],"spool":r["spool"]});
-    if r["capacity_managed"] == true && r["status"] == "running" {
+    if r["capacity_managed"] == true && run::status(&r) == Some(RunStatus::Running) {
         if let Some(position) = capacity::position(db, id)? {
             status["waiting"] = json!({"reason":"execution_capacity","position":position});
         }

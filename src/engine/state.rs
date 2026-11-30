@@ -12,7 +12,12 @@ pub(crate) enum InstanceIntent {
 
 impl InstanceIntent {
     pub(crate) fn recorded(instance: &Value) -> Option<Self> {
-        Self::deserialize(instance.get("intent")?).ok()
+        Self::deserialize(
+            serde::de::value::StrDeserializer::<serde::de::value::Error>::new(
+                instance.get("intent")?.as_str()?,
+            ),
+        )
+        .ok()
     }
 
     pub(crate) fn is_shutdown(self) -> bool {
@@ -52,9 +57,10 @@ impl GuestState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum InstanceStatus {
+    Loading,
     Running,
     Stopped,
     Unloaded,

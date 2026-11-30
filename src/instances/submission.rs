@@ -1,4 +1,5 @@
 use super::inputs::{bridge_artifact, input_bindings};
+use super::records::{instance, run, RunStatus};
 use super::worker::reap;
 use super::{save, string};
 use crate::engine::capacity;
@@ -24,10 +25,7 @@ pub(super) fn submit(
     if args["_graph_run"].is_string() {
         permission::current(&tx, task)?;
     }
-    ensure!(
-        i["status"] == "running" && i["intent"] == "load" && i["active"].is_null(),
-        "Instance is not ready"
-    );
+    ensure!(instance::ready(i), "Instance is not ready");
     let editable = t["editable"]
         .as_array()
         .is_some_and(|v| v.contains(&i["spool"]));
@@ -108,7 +106,10 @@ pub(super) fn submit(
                     "Delivery outside workspace"
                 );
             }
-            ensure!(up["status"] == "delivered", "Input has not been delivered");
+            ensure!(
+                run::status(&up) == Some(RunStatus::Delivered),
+                "Input has not been delivered"
+            );
             (
                 up["output"].clone(),
                 Some(json!(["handoff", up["spool"], spool])),
@@ -247,7 +248,7 @@ pub(super) fn submit(
         .append(true)
         .open(dir.join("lease"))?;
     lease.lock()?;
-    let mut r = json!({"inputs":named,"id":id,"instance":i["id"],"task":task,"spool":spool,"work":t["work"][spool],"argv":argv,"input":inp,"source":args["input"],"outputs":outputs,"editable":editable,"status":"running","input_stamp":input_stamp});
+    let mut r = json!({"inputs":named,"id":id,"instance":i["id"],"task":task,"spool":spool,"work":t["work"][spool],"argv":argv,"input":inp,"source":args["input"],"outputs":outputs,"editable":editable,"status":RunStatus::Running,"input_stamp":input_stamp});
     for (key, record) in &tickets {
         let mut used = record.clone();
         used["used"] = json!(id);
@@ -277,7 +278,7 @@ pub(super) fn submit(
     r["bound_inputs"] = provenance_inputs;
     capacity::enqueue(&tx, &id)?;
     r["capacity_managed"] = json!(true);
-    i["active"] = json!(id);
+    instance::assign(i, &id);
     save(&tx, "run", &r)?;
     save(&tx, "instance", i)?;
     tx.commit()?;
@@ -297,9 +298,9 @@ pub(super) fn submit(
             for (key, record) in decisions {
                 put(&tx, "request", key, &record)?;
             }
-            r["status"] = json!("failed");
+            run::set_status(&mut r, RunStatus::Failed);
             r["error"] = json!(format!("Worker launch failed: {e}"));
-            i["active"] = Value::Null;
+            instance::clear_active(i);
             save(&tx, "run", &r)?;
             save(&tx, "instance", i)?;
             tx.commit()?;

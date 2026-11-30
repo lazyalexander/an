@@ -197,7 +197,7 @@ status = "scoped"
 title = "容器资源与故障恢复"
 scope = "容量、OOM、混合负载与本机重启已有历史验收记录。"
 gap = "在相关变更后复验；整机恢复需要操作员安排。"
-checks = ["rust", "runtime-pressure", "runtime-worker-loss", "runtime-guest-loss", "runtime-oom", "runtime-soak", "runtime-reboot"]
+checks = ["rust", "instance-lifecycle", "runtime-pressure", "runtime-worker-loss", "runtime-guest-loss", "runtime-oom", "runtime-soak", "runtime-reboot"]
 design = "docs/container-engine.zh-CN.md"
 
 [[capabilities]]
@@ -285,3 +285,10 @@ group = "system"
 argv = ["python3", "tests/registry_upgrade_smoke.py"]
 requires = ["an", "python3"]
 helpers = []
+
+[[checks]]
+id = "instance-lifecycle"
+group = "system"
+argv = ["python3", "tests/instance_lifecycle.py", "an-markdown-review:headless"]
+requires = ["an", "python3", "container", "image:an-markdown-review:headless"]
+helpers = ["tests/apple_capacity_smoke.py", "tests/apple_instance_capacity_smoke.py", "tests/apple_storage_smoke.py"]

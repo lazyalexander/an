@@ -1,7 +1,8 @@
-use crate::engine::InstanceIntent;
+use crate::engine::{InstanceIntent, InstanceStatus};
 use crate::runtime;
 use crate::store::{connect, find, get, put, root};
 use anyhow::{bail, ensure, Context, Result};
+use records::{instance, run, RunStatus};
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Value};
 use std::fs::{self, File};
@@ -10,6 +11,7 @@ use std::path::PathBuf;
 mod inputs;
 mod lifecycle;
 mod provision;
+pub(crate) mod records;
 mod runs;
 mod submission;
 mod worker;
@@ -64,9 +66,7 @@ fn owned(db: &Connection, task: &str, id: &str) -> Result<Value> {
 /// A worker can clear active after it records an uncertain guest exit. Its instance
 /// then keeps the stop intent through reconciliation, even after the guest is gone.
 pub(crate) fn can_cancel_run(instance: &Value, run: &str) -> bool {
-    instance["active"] == run
-        || (instance["active"].is_null()
-            && InstanceIntent::recorded(instance).is_some_and(InstanceIntent::is_shutdown))
+    records::instance::can_cancel(instance, run)
 }
 
 fn task_state(db: &mut Connection, task: &str, t: &Value, lock: &File) -> Result<Value> {
@@ -163,7 +163,7 @@ pub(crate) fn dispatch_locked(
             .rev()
             .find(|i| {
                 i["spool"] == args["spool"]
-                    && i["status"] != "unloaded"
+                    && instance::status(i) != Some(InstanceStatus::Unloaded)
                     && (op != "run" || i["dedicated"] != true)
             })
             .context("Load the spool first")?
@@ -192,12 +192,12 @@ pub(crate) fn dispatch_locked(
             "Instance reserved for driver"
         );
     }
-    if op == "unload" && i["status"] != "unloaded" {
-        i["intent"] = json!("unload");
+    if op == "unload" && instance::status(&i) != Some(InstanceStatus::Unloaded) {
+        instance::set_intent(&mut i, InstanceIntent::Unload);
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(id) = i["active"].as_str() {
             let mut r = owned(&tx, task, id)?;
-            r["status"] = json!("cancel_pending");
+            run::set_status(&mut r, RunStatus::CancelPending);
             save(&tx, "run", &r)?;
         }
         save(&tx, "instance", &i)?;

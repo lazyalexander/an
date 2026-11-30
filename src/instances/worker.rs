@@ -1,6 +1,7 @@
 use super::inputs::bridge_artifact;
+use super::records::{instance, run, ExecutionState, RunStatus};
 use super::{lock, path, save, string};
-use crate::engine::{apple, capacity, observe, storage, GuestState};
+use crate::engine::{apple, capacity, observe, storage, GuestState, InstanceIntent};
 use crate::store::{connect, get, put, revision, root};
 use crate::{artifacts, permission};
 use anyhow::{bail, ensure, Context, Result};
@@ -56,7 +57,7 @@ pub fn worker(id: &str, fd: i32) -> Result<()> {
         instance: &instance,
         id,
         run: r,
-        guest_settled: true,
+        execution: ExecutionState::NotStarted,
     };
     if let Err(error) = attempt.execute(&mut db, worker_lock) {
         attempt.record_failure(&mut db, error)?;
@@ -72,8 +73,8 @@ struct WorkerRun<'a> {
     instance: &'a str,
     id: &'a str,
     run: Value,
-    // False between guest exec and confirmed termination. An ambiguous exit retains its slot.
-    guest_settled: bool,
+    // Separates uncertain execution from failed local restoration.
+    execution: ExecutionState,
 }
 
 impl WorkerRun<'_> {
@@ -112,7 +113,7 @@ impl WorkerRun<'_> {
             worker_lock
         };
         let mut instance = get(db, "instance", self.instance)?;
-        if instance["active"] != self.id || instance["intent"] != "load" {
+        if !instance::owns_execution(&instance, self.id) {
             return Ok(None);
         }
         ensure!(
@@ -129,8 +130,8 @@ impl WorkerRun<'_> {
                 if self.run["capacity_managed"] == true {
                     capacity::release(&tx, self.id)?;
                 }
-                self.run["status"] = json!("authorization_expired");
-                instance["active"] = Value::Null;
+                run::set_status(&mut self.run, RunStatus::AuthorizationExpired);
+                instance::clear_active(&mut instance);
                 save(&tx, "run", &self.run)?;
                 save(&tx, "instance", &instance)?;
                 tx.commit()?;
@@ -205,7 +206,7 @@ impl WorkerRun<'_> {
             log.try_clone()?,
             log_limit.checked_add(1).context("Invalid run_log_bytes")?,
         )?;
-        self.guest_settled = false;
+        self.execution = ExecutionState::InFlight;
         self.run["started_at"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64());
         save(db, "run", &self.run)?;
         Ok(Some((child, log)))
@@ -220,7 +221,7 @@ impl WorkerRun<'_> {
     ) -> Result<()> {
         let task_lock = lock(db, self.task)?;
         let mut instance = get(db, "instance", self.instance)?;
-        if instance["active"] != self.id || instance["intent"] != "load" {
+        if !instance::owns_execution(&instance, self.id) {
             return Ok(());
         }
         ensure!(
@@ -232,7 +233,7 @@ impl WorkerRun<'_> {
             observe(&mut instance, &task_lock) == GuestState::Stopped,
             "Cannot confirm guest termination"
         );
-        self.guest_settled = true;
+        self.execution = ExecutionState::TerminationConfirmed;
         apple::restart(string(&instance, "name")?, &task_lock)?;
         ensure!(
             observe(&mut instance, &task_lock) == GuestState::Running,
@@ -257,9 +258,9 @@ impl WorkerRun<'_> {
         };
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if files == json!({}) {
-            self.run["status"] = json!("completed");
+            run::set_status(&mut self.run, RunStatus::Completed);
         } else {
-            self.run["status"] = json!("awaiting_publication");
+            run::set_status(&mut self.run, RunStatus::AwaitingPublication);
             self.run["candidate"] = json!(revision(&tx, &files)?);
         }
         if let Some(work) = work {
@@ -271,7 +272,7 @@ impl WorkerRun<'_> {
         if self.run["capacity_managed"] == true {
             capacity::release(&tx, self.id)?;
         }
-        instance["active"] = Value::Null;
+        instance::clear_active(&mut instance);
         save(&tx, "run", &self.run)?;
         save(&tx, "instance", &instance)?;
         tx.commit()?;
@@ -281,14 +282,9 @@ impl WorkerRun<'_> {
     fn record_failure(&mut self, db: &mut Connection, error: anyhow::Error) -> Result<()> {
         let _guard = lock(db, self.task)?;
         let mut instance = get(db, "instance", self.instance)?;
-        if instance["active"] == self.id && instance["intent"] == "load" {
-            self.run["status"] = json!(if self.guest_settled {
-                "failed"
-            } else {
-                "unknown"
-            });
+        if instance::owns_execution(&instance, self.id) {
             self.run["error"] = json!(error.to_string());
-            if self.guest_settled
+            if self.execution.can_release_capacity()
                 && self.run["editable"] == true
                 && instance["disk_mib"].is_number()
             {
@@ -302,27 +298,149 @@ impl WorkerRun<'_> {
                     )
                 };
                 if let Err(e) = restore() {
-                    self.guest_settled = false;
+                    self.execution = ExecutionState::RestorationFailed;
                     instance["error"] = json!(e.to_string());
                 }
             }
-            if !self.guest_settled {
-                instance["intent"] = json!("stop");
-                instance["status"] = json!("cleanup_pending");
+            run::set_status(&mut self.run, self.execution.failure_status());
+            if !self.execution.can_release_capacity() {
+                instance::needs_cleanup(&mut instance, InstanceIntent::Stop);
             }
-            instance["active"] = Value::Null;
+            instance::clear_active(&mut instance);
             let tx = db.transaction()?;
             if self.run["capacity_managed"] == true {
-                if self.guest_settled {
+                if self.execution.can_release_capacity() {
                     capacity::release(&tx, self.id)?;
                 } else {
-                    instance["unsettled_capacity"] = json!(self.id);
+                    instance::retain_capacity(&mut instance, self.id);
                 }
             }
             save(&tx, "run", &self.run)?;
             save(&tx, "instance", &instance)?;
             tx.commit()?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has_ticket(db: &Connection, id: &str) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM execution_queue WHERE run=?)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    #[test]
+    fn failure_settlement_keeps_capacity_until_cleanup_is_confirmed() -> Result<()> {
+        // Separate process: AN_HOME and task locks must not affect other tests.
+        if std::env::var_os("AN_FAILURE_SETTLEMENT_CHILD").is_none() {
+            let home = std::env::temp_dir().join(crate::store::uid());
+            let result = Command::new(std::env::current_exe()?)
+                .args(["--exact", "instances::worker::tests::failure_settlement_keeps_capacity_until_cleanup_is_confirmed"])
+                .env("AN_FAILURE_SETTLEMENT_CHILD", "1")
+                .env("AN_HOME", &home)
+                .status();
+            if home.exists() {
+                std::fs::remove_dir_all(home)?;
+            }
+            ensure!(result?.success(), "Failure settlement child failed");
+            return Ok(());
+        }
+        let mut db = connect()?;
+        put(&db, "task", "t", &json!({}))?;
+        for (id, execution, editable, expected, retained) in [
+            ("before", ExecutionState::NotStarted, false, "failed", false),
+            (
+                "uncertain",
+                ExecutionState::InFlight,
+                false,
+                "unknown",
+                true,
+            ),
+            (
+                "stopped",
+                ExecutionState::TerminationConfirmed,
+                false,
+                "failed",
+                false,
+            ),
+            // No mounted disk: the actual restoration path must fail.
+            (
+                "restore",
+                ExecutionState::TerminationConfirmed,
+                true,
+                "failed",
+                true,
+            ),
+        ] {
+            let record = json!({"id":id,"task":"t","instance":id,"status":"running",
+                "capacity_managed":true,"editable":editable,"extension":{"keep":true}});
+            let instance = json!({"id":id,"task":"t","active":id,"intent":"load","status":"running",
+                "disk_mib":64,"extension":["keep"]});
+            put(&db, "run", id, &record)?;
+            put(&db, "instance", id, &instance)?;
+            let tx = db.transaction()?;
+            capacity::enqueue(&tx, id)?;
+            // Started work holds an admitted slot, not a waiting position.
+            if execution != ExecutionState::NotStarted {
+                tx.execute("UPDATE execution_queue SET admitted=1 WHERE run=?", [id])?;
+            }
+            tx.commit()?;
+            let mut attempt = WorkerRun {
+                task: "t",
+                instance: id,
+                id,
+                run: record,
+                execution,
+            };
+            attempt.record_failure(&mut db, anyhow::anyhow!("injected failure"))?;
+            let stored = get(&db, "run", id)?;
+            let mut instance = get(&db, "instance", id)?;
+            assert_eq!(stored["status"], expected);
+            assert_eq!(stored["extension"], json!({"keep":true}));
+            assert_eq!(instance["extension"], json!(["keep"]));
+            assert!(instance["active"].is_null());
+            assert_eq!(has_ticket(&db, id)?, retained);
+            if retained {
+                assert_eq!(instance["status"], "cleanup_pending");
+                assert_eq!(instance["unsettled_capacity"], id);
+                super::super::lifecycle::save_observation(
+                    &mut db,
+                    &mut instance,
+                    crate::engine::Termination::Unconfirmed,
+                )?;
+                assert!(has_ticket(&db, id)?);
+                super::super::lifecycle::save_observation(
+                    &mut db,
+                    &mut instance,
+                    crate::engine::Termination::Confirmed,
+                )?;
+                assert!(!has_ticket(&db, id)?);
+                assert!(get(&db, "instance", id)?["unsettled_capacity"].is_null());
+            }
+        }
+
+        // A stale worker must not overwrite cancellation or a new owner's state.
+        let record = json!({"id":"old","status":"cancelled"});
+        put(&db, "run", "old", &record)?;
+        let instance =
+            json!({"id":"replacement","active":"new","intent":"load","status":"running"});
+        put(&db, "instance", "replacement", &instance)?;
+        let mut stale = WorkerRun {
+            task: "t",
+            instance: "replacement",
+            id: "old",
+            run: record.clone(),
+            execution: ExecutionState::InFlight,
+        };
+        stale.record_failure(&mut db, anyhow::anyhow!("late failure"))?;
+        assert_eq!(get(&db, "run", "old")?, record);
+        assert_eq!(get(&db, "instance", "replacement")?, instance);
         Ok(())
     }
 }

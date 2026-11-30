@@ -25,6 +25,8 @@ python3 tests/acceptance.py --capability review-authority
 
 多个选择取并集，入口不重复执行。默认 benchmark 五轮，其余入口一次。每个系统入口需要的 CLI 在本次运行中构建一次，构建失败不会使用旧二进制继续验收。缺失工具、容器服务或本地镜像时记录 blocked；不自动下载镜像或启动服务。模型用例使用自身的 counted backend，不调用真实模型提供商。
 
+`instance-lifecycle` 属于 system 组，复用已有的 execution capacity、instance capacity 和 storage smoke 三个用例。它需要本地 `an-markdown-review:headless` 镜像，验证跨任务 FIFO 与取消、并发加载上限与任务图等待、磁盘和输出/日志预算及卸载清理。可用 `python3 tests/acceptance.py --check instance-lifecycle` 单独执行；临时注册库位于编排器管理的目录，结束后检查容器库存增量。它不执行进程崩溃、OOM 或整机重启故障注入。
+
 可靠性故障注入必须逐项使用 `--check` 并提供 `--image`；选整个 reliability 组或包含它的能力会被拒绝。它们会影响本机测试执行，仅在另行安排的验收任务中运行。runtime-reboot 始终记为 manual / skipped 并指向人工规程，入口不会重启或关闭主机。
 
 ## 结果与隔离

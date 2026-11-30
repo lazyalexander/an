@@ -141,7 +141,7 @@ pub fn wait(
 ) -> Result<Option<File>> {
     loop {
         let i = crate::store::get(db, "instance", instance)?;
-        if i["active"] != run || i["intent"] != "load" {
+        if !crate::instances::records::instance::owns_execution(&i, run) {
             return Ok(None);
         }
         let limit = crate::config::load()?.limit("max_concurrent_runs");
@@ -178,6 +178,7 @@ mod tests {
             "stopped",
             "unknown",
             "cleanup_pending",
+            "future_status",
         ] {
             let mut record = old.clone();
             record["status"] = json!(status);
@@ -186,6 +187,21 @@ mod tests {
             assert!(error.is::<InstanceLimit>(), "{status}");
             assert!(crate::store::find(&db, "instance", "new")?.is_none());
         }
+        for unknown in [serde_json::Value::Null, json!(7)] {
+            put(
+                &db,
+                "instance",
+                "old",
+                &json!({"id":"old","status":unknown}),
+            )?;
+            assert!(reserve_instance(&mut db, &new, 1)
+                .unwrap_err()
+                .is::<InstanceLimit>());
+        }
+        put(&db, "instance", "old", &json!({"id":"old"}))?;
+        assert!(reserve_instance(&mut db, &new, 1)
+            .unwrap_err()
+            .is::<InstanceLimit>());
         put(
             &db,
             "instance",
