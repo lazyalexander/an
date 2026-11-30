@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::io::{self, Write};
 
 #[derive(Subcommand)]
-pub enum Action {
+pub(super) enum Action {
     List {
         #[command(flatten)]
         target: Task,
@@ -81,7 +81,7 @@ fn prompt(schema: &Value, decision: &Value, draft: &Value) -> Result<Value> {
     Ok(result)
 }
 
-pub fn execute(action: Action) -> Result<()> {
+pub(super) fn execute(action: Action) -> Result<()> {
     let target = match &action {
         Action::List { target } | Action::Answer { target, .. } => &target.task,
     };

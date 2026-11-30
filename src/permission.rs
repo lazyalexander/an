@@ -1,45 +1,13 @@
+mod cli;
+pub(crate) use cli::execute;
+use cli::Action;
 mod flows;
 use crate::store::*;
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use clap::{Parser, ValueEnum};
 pub use flows::{gate, gate_flows, graph_gate};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{collections::HashSet, env, fs, path::PathBuf};
-#[derive(Parser)]
-struct Cli {
-    #[command(subcommand)]
-    command: Commands,
-}
-#[derive(clap::Subcommand)]
-enum Commands {
-    Permission {
-        #[arg(value_enum)]
-        action: Action,
-        #[arg(long)]
-        task: String,
-        #[arg(long)]
-        file: Option<PathBuf>,
-        #[arg(long)]
-        request_id: Option<String>,
-        #[arg(long)]
-        decision: Option<String>,
-    },
-}
-#[derive(Clone, ValueEnum)]
-enum Action {
-    Begin,
-    Delegate,
-    End,
-    Pending,
-    Preview,
-    Decide,
-    Policy,
-    Effect,
-    IntentPropose,
-    IntentShow,
-    IntentDecide,
-}
 pub fn current(db: &Connection, task: &str) -> Result<String> {
     let active = get(db, "turn", task)?;
     let epoch = active.as_str().context("Active host turn required")?;
@@ -209,14 +177,13 @@ fn set_host(db: &Connection, turn: &str, mut config: Value) -> Result<String> {
     put(db, "host_policy", turn, &config)?;
     Ok(rev)
 }
-pub fn execute() -> Result<Value> {
-    let Commands::Permission {
-        action,
-        task,
-        file,
-        request_id,
-        decision,
-    } = Cli::parse().command;
+fn apply(
+    action: Action,
+    task: String,
+    file: Option<PathBuf>,
+    request_id: Option<String>,
+    decision: Option<String>,
+) -> Result<Value> {
     let mut db = connect()?;
     // The decision can append a graph event. Serialize with scheduler writers,
     // which hold this lock even between their SQLite transactions.
