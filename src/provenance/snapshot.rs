@@ -204,6 +204,10 @@ fn record_response(
 
 pub(super) fn delegate(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     let Lookup { snapshot } = serde_json::from_value(args.clone())?;
+    delegate_snapshot(db, actor, snapshot)
+}
+
+fn delegate_snapshot(db: &Connection, actor: &Actor, snapshot: String) -> Result<Value> {
     let parent_id = actor
         .grant
         .as_ref()

@@ -50,7 +50,7 @@ pub(crate) fn capture(
     );
     if let Some(id) = recipient {
         let grant = super::access::record::GrantRecord::load(db, id)?;
-        super::access::require_active_grant(db, task, &serde_json::to_value(&grant)?)?;
+        super::access::validate_active(db, task, &grant)?;
         ensure!(grant.task == task, "Recipient outside instruction task");
         let versions: Vec<_> = grant
             .rights()?

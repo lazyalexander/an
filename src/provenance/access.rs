@@ -101,7 +101,10 @@ pub fn scoped() -> bool {
 }
 
 pub(crate) fn require_active_grant(db: &Connection, task: &str, record: &Value) -> Result<()> {
-    let record = GrantRecord::parse(record)?;
+    validate_active(db, task, &GrantRecord::parse(record)?)
+}
+
+pub(super) fn validate_active(db: &Connection, task: &str, record: &GrantRecord) -> Result<()> {
     ensure!(
         record.active
             && record.target == task
@@ -117,7 +120,7 @@ pub(crate) fn require_active_grant(db: &Connection, task: &str, record: &Value) 
                 && parent.rights == record.rights,
             "Inactive delegation"
         );
-        require_active_grant(db, task, &serde_json::to_value(parent)?)?;
+        validate_active(db, task, &parent)?;
     }
     if let Some(parent) = &record.review_parent {
         crate::workspace::follow_up::active_grant(db, task, &serde_json::json!(parent))?;
@@ -128,15 +131,36 @@ pub(crate) fn require_active_grant(db: &Connection, task: &str, record: &Value) 
     Ok(())
 }
 
+pub(super) enum Credential {
+    Controller,
+    Delegated(Option<String>),
+}
+
+impl Credential {
+    pub(super) fn current() -> Self {
+        match std::env::var_os("AN_PROVENANCE_TOKEN") {
+            Some(token) => Self::Delegated(token.to_str().map(|s| hash(s.as_bytes()))),
+            None => Self::Controller,
+        }
+    }
+}
+
 impl Actor {
-    pub fn authenticate(db: &Connection, task: &str) -> Result<Self> {
-        if scoped() {
-            let token = std::env::var("AN_PROVENANCE_TOKEN").context("Invalid delegation")?;
-            let digest = hash(token.as_bytes());
-            let grant = find(db, "provenance_key", &digest)?.context("Inactive delegation")?;
+    pub(super) fn authenticate(db: &Connection, task: &str) -> Result<Self> {
+        Self::from_credential(db, task, &Credential::current())
+    }
+
+    pub(super) fn from_credential(
+        db: &Connection,
+        task: &str,
+        credential: &Credential,
+    ) -> Result<Self> {
+        if let Credential::Delegated(token) = credential {
+            let digest = token.as_deref().context("Invalid delegation")?;
+            let grant = find(db, "provenance_key", digest)?.context("Inactive delegation")?;
             let grant_id = grant.as_str().context("Invalid delegation")?;
             let record = GrantRecord::load(db, grant_id)?;
-            require_active_grant(db, task, &serde_json::to_value(&record)?)?;
+            validate_active(db, task, &record)?;
             let rights = record.rights()?;
             if let [Right::SubmitReview { source }] = rights.as_slice() {
                 if let Some(attempt) =

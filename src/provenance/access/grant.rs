@@ -6,9 +6,10 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
-pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
+pub(in crate::provenance) fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     actor.controller()?;
     let target = args["target"].as_str().context("Expected target task")?;
+    let request_id = args["request_id"].as_str();
     let workspace = get(db, "task", &actor.task)?["workspace"].clone();
     ensure!(
         actor.task == target
@@ -52,22 +53,17 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             rights.len() == 1,
             "Snapshot reader requires an exclusive read-only grant"
         );
-        if let Some(request) = crate::provenance::snapshot::authorize(
-            db,
-            actor,
-            id,
-            target,
-            delegable,
-            args["request_id"].as_str(),
-        )? {
+        if let Some(request) =
+            crate::provenance::snapshot::authorize(db, actor, id, target, delegable, request_id)?
+        {
             return Ok(request);
         }
     }
-    let review_approval = match prepare_review(db, target, &workspace, &rights, args)? {
+    let review_approval = match prepare_review(db, target, &workspace, &rights, request_id)? {
         Approval::Pending(request) => return Ok(request),
         Approval::Ready(value) => value,
     };
-    let review_parent = match prepare_return(db, actor, target, &rights, args)? {
+    let review_parent = match prepare_return(db, actor, target, &rights, request_id)? {
         Approval::Pending(request) => return Ok(request),
         Approval::Ready(value) => value,
     };
@@ -85,16 +81,17 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
             "log",
             json!(["delegate", target, evidence]),
             json!([epoch]),
-            args["request_id"].as_str(),
+            request_id,
             None,
         )? {
             return Ok(p);
         }
     }
-    let authority = match prepare_mandate(db, actor, target, &rights, args)? {
-        Approval::Pending(request) => return Ok(request),
-        Approval::Ready(value) => value,
-    };
+    let authority =
+        match prepare_mandate(db, actor, target, &rights, request_id, args.get("mandate"))? {
+            Approval::Pending(request) => return Ok(request),
+            Approval::Ready(value) => value,
+        };
     let id = uid();
     let secret = uid();
     let mut record = json!({
@@ -109,7 +106,7 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         record["mandate_standard"] = rule["terms"]["standard"].clone();
     }
     if matches!(rights.as_slice(), [Right::SubmitReview { .. }]) {
-        if let Some(request) = args["request_id"].as_str() {
+        if let Some(request) = request_id {
             let authorization = get(db, "request", request)?;
             if !authorization["disclosure"].is_null() {
                 record["disclosure_request"] = json!(request);
@@ -127,9 +124,13 @@ pub fn grant(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     Ok(json!({"grant":id,"token":secret}))
 }
 
-pub fn revoke(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
+pub(in crate::provenance) fn revoke(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
     actor.controller()?;
     let id = args["grant"].as_str().context("Expected grant")?;
+    revoke_by_id(db, actor, id)
+}
+
+fn revoke_by_id(db: &Connection, actor: &Actor, id: &str) -> Result<Value> {
     let mut record = GrantRecord::load(db, id)?;
     let authority = match record.snapshot_parent.as_deref() {
         Some(parent) => {
@@ -230,7 +231,7 @@ fn prepare_review(
     target: &str,
     workspace: &Value,
     rights: &[Right],
-    args: &Value,
+    request_id: Option<&str>,
 ) -> Result<Approval<Option<String>>> {
     let mut review_approval = None;
     if let [Right::ProvideReview {
@@ -251,7 +252,7 @@ fn prepare_review(
         flows.push(json!(["preview", terms.spool, "provenance"]));
         flows.push(json!(["submit_review", terms.source, workspace]));
         let scope = json!([workspace, "primary", rights]);
-        let request = args["request_id"].as_str();
+        let request = request_id;
         if let Some(pending) = permission::disclosure_gate(
             db,
             target,
@@ -278,7 +279,7 @@ fn prepare_return(
     actor: &Actor,
     target: &str,
     rights: &[Right],
-    args: &Value,
+    request_id: Option<&str>,
 ) -> Result<Approval<Option<Value>>> {
     let mut review_parent = None;
     if let [Right::SubmitReview { source }] = rights {
@@ -292,9 +293,7 @@ fn prepare_return(
                 review_parent = Some(parent);
             }
         }
-        if let Some(pending) =
-            crate::workspace::inbox::authorize(db, actor, source, args["request_id"].as_str())?
-        {
+        if let Some(pending) = crate::workspace::inbox::authorize(db, actor, source, request_id)? {
             return Ok(Approval::Pending(pending));
         }
     }
@@ -306,10 +305,11 @@ fn prepare_mandate(
     actor: &Actor,
     target: &str,
     rights: &[Right],
-    args: &Value,
+    request_id: Option<&str>,
+    mandate: Option<&Value>,
 ) -> Result<Approval<Option<(crate::workspace::mandate::RuleRef, Value)>>> {
     let mut authority = None;
-    if let Some(reference) = args.get("mandate") {
+    if let Some(reference) = mandate {
         let [Right::RejectWithReport {
             artifact, report, ..
         }] = rights
@@ -352,7 +352,7 @@ fn prepare_mandate(
             "mandate_reject",
             json!([reference, target]),
             json!(rights),
-            args["request_id"].as_str(),
+            request_id,
             Some(json!(["mandate_reject", artifact, target])),
         )? {
             return Ok(Approval::Pending(request));

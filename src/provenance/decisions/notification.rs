@@ -1,6 +1,6 @@
 //! A task-local recipient polls for work. Dispatch is durable before payload return.
 use crate::provenance::{
-    access::{require_active_grant, Actor, Right},
+    access::{record::GrantRecord, validate_active, Actor, Right},
     domain::{ArtifactId, VersionId},
 };
 use crate::store::{get, uid};
@@ -15,9 +15,9 @@ pub(in crate::provenance) fn recipient(
     artifact: &ArtifactId,
     version: VersionId,
 ) -> Result<()> {
-    let grant = get(db, "provenance_grant", id)?;
-    require_active_grant(db, task, &grant)?;
-    let rights: Vec<Right> = serde_json::from_value(grant["rights"].clone())?;
+    let grant = GrantRecord::load(db, id)?;
+    validate_active(db, task, &grant)?;
+    let rights: Vec<Right> = grant.rights()?;
     ensure!(
         rights.contains(&Right::ReceiveNotice {
             artifact: artifact.clone(),
@@ -130,7 +130,7 @@ pub fn take(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
         "Decision corrected; old notification closed"
     );
     if let Some(sender) = sender {
-        require_active_grant(db, &actor.task, &get(db, "provenance_grant", &sender)?)?;
+        validate_active(db, &actor.task, &GrantRecord::load(db, &sender)?)?;
     }
     let prior: Option<String> = db
         .query_row(

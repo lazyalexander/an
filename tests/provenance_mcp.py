@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 
@@ -67,6 +68,24 @@ def check():
                 },
             ],
         )
+        def grant_inventory():
+            with sqlite3.connect(Path(folder) / "registry.sqlite3") as db:
+                return db.execute(
+                    "SELECT kind,id FROM objects WHERE kind IN ('provenance_grant','provenance_key') ORDER BY kind,id"
+                ).fetchall()
+
+        prior_grants = grant_inventory()
+        for invalid in ({"rights": [{"right": {"read": None}}]},
+                        {"rights": [{"right": "read", "artifact": "choice", "version": 1}],
+                         "delegate_snapshot": "true"}):
+            try:
+                provenance("grant", target=task, **invalid)
+            except subprocess.CalledProcessError:
+                pass
+            else:
+                raise AssertionError("malformed grant was issued")
+            assert grant_inventory() == prior_grants
+
         grant = provenance(
             "grant",
             target=task,
@@ -96,8 +115,7 @@ def check():
                 and not result["edges"]
                 and "private" not in json.dumps(result)
             )
-            receipt = call(
-                "decide",
+            decision = dict(
                 artifact="choice",
                 version=1,
                 seen_cursor=1,
@@ -105,11 +123,25 @@ def check():
                 idempotency_key="reject",
                 reported_participant="reported-reviewer",
             )
+            receipt = call("decide", **decision)
+            assert call("decide", **decision) == receipt
             assert (
                 receipt["grant"] == grant["grant"]
                 and receipt["actor"] != "reported-reviewer"
             )
+            def requests():
+                with sqlite3.connect(Path(folder) / "registry.sqlite3") as audit:
+                    return audit.execute("SELECT * FROM pv_request ORDER BY rowid").fetchall()
+
+            before = requests()
             provenance("revoke", grant=grant["grant"])
+            try:
+                call("decide", **decision)
+            except RuntimeError as error:
+                assert "Inactive delegation" in str(error)
+            else:
+                raise AssertionError("revoked grant replayed a decision receipt")
+            assert requests() == before
             try:
                 call("sources", artifact="choice", version=1)
             except RuntimeError as error:

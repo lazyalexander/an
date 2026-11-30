@@ -30,6 +30,7 @@ use crate::{
     instances,
     store::{canonical, connect, hash},
 };
+pub(crate) use access::record::review_hand_in;
 pub(crate) use access::{require_active_grant, scoped};
 pub(crate) use access::{Actor, Right};
 use anyhow::{ensure, Context, Result};
@@ -84,24 +85,30 @@ pub fn schema(db: &Connection) -> Result<()> {
     Ok(db.execute_batch(include_str!("schema.sql"))?)
 }
 
-pub fn execute(task: &str, action: &str, args: &Value) -> Result<Value> {
-    dispatch(task, action, args, false)
+enum Entry {
+    Cli,
+    Mcp,
+}
+
+pub(crate) fn execute(task: &str, action: &str, args: &Value) -> Result<Value> {
+    dispatch(task, action, args, Entry::Cli)
 }
 
 pub(crate) fn execute_mcp(task: &str, action: &str, args: &Value) -> Result<Value> {
-    dispatch(task, action, args, true)
+    dispatch(task, action, args, Entry::Mcp)
 }
 
-fn dispatch(task: &str, action: &str, args: &Value, from_mcp: bool) -> Result<Value> {
+fn dispatch(task: &str, action: &str, args: &Value, entry: Entry) -> Result<Value> {
     // Reject CLI-only operations before opening an MCP application transaction.
     let operation = Operation::parse(action);
-    if let (true, Ok(op)) = (from_mcp, &operation) {
-        op.allow_mcp(scoped())?;
+    let credential = access::Credential::current();
+    if let (Entry::Mcp, Ok(op)) = (entry, &operation) {
+        op.allow_mcp(matches!(credential, access::Credential::Delegated(_)))?;
     }
     let mut db = connect()?;
     let lock = instances::lock(&db, task)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let actor = Actor::authenticate(&tx, task)?;
+    let actor = Actor::from_credential(&tx, task, &credential)?;
     let op = operation?;
     let result = match op {
         Operation::ReadInstruction => instruction::read(&tx, &actor, args)?,

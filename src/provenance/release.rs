@@ -1,6 +1,6 @@
 //! Bind a delegated instruction to one immutable delivery attempt.
 use super::{
-    access::{require_active_grant, Actor, Right},
+    access::{record::GrantRecord, validate_active, Actor, Right},
     domain::{BlockRef, VersionRef},
 };
 use crate::store::{find, get, put, uid};
@@ -135,13 +135,12 @@ pub(crate) fn authorized(db: &Connection, task: &str, attempt: &str) -> Result<O
         );
         return Ok(Some(record));
     }
-    let grant = get(
+    let grant = GrantRecord::load(
         db,
-        "provenance_grant",
         record["grant"]
             .as_str()
             .context("Missing publication grant")?,
     )?;
-    require_active_grant(db, task, &grant)?;
+    validate_active(db, task, &grant)?;
     Ok(Some(record))
 }

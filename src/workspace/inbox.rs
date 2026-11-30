@@ -132,14 +132,16 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
         let run = find(db, "run", attempt)?.unwrap_or(Value::Null);
         let required = super::follow_up::disclosure(db, &run, false)?;
         if required.is_some() || run.get("review_grant").is_some() {
-            let delegated = get(db, "provenance_grant", grant)?;
+            let delegated = crate::provenance::review_hand_in(db, grant)?;
             ensure!(
-                delegated["review_parent"] == run["review_grant"],
+                delegated.parent == run["review_grant"],
                 "Review hand-in requires the provision grant"
             );
             if let Some(evidence) = required {
-                let request = delegated["disclosure_request"]
-                    .as_str()
+                let request = delegated
+                    .disclosure
+                    .as_ref()
+                    .and_then(Value::as_str)
                     .context("Review hand-in requires frozen report approval")?;
                 let approved = get(db, "request", request)?;
                 ensure!(
@@ -150,7 +152,7 @@ pub(crate) fn submit(db: &Connection, actor: &Actor, source: &BlockRef) -> Resul
                     "Review disclosure approval changed"
                 );
             }
-            if let Some(id) = delegated.get("disclosure_request") {
+            if let Some(id) = delegated.disclosure.as_ref() {
                 receipt["disclosure_request"] = id.clone();
             }
             let material = crate::provenance::registered_material(db, &actor.task, source)?;

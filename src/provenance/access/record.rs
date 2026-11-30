@@ -52,6 +52,20 @@ impl GrantRecord {
     }
 }
 
+/// Fields the inbox needs to bind a hand-in to its provision and disclosure approval.
+pub(crate) struct ReviewHandIn {
+    pub parent: Value,
+    pub disclosure: Option<Value>,
+}
+
+pub(crate) fn review_hand_in(db: &Connection, id: &str) -> Result<ReviewHandIn> {
+    let record = get(db, "provenance_grant", id)?;
+    Ok(ReviewHandIn {
+        parent: record["review_parent"].clone(),
+        disclosure: record.get("disclosure_request").cloned(),
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
