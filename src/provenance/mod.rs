@@ -215,7 +215,9 @@ fn replay(
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests;
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod benchmark;

@@ -44,3 +44,9 @@ schema_version 2 的 requires 支持 cargo、rustc、rustfmt、cargo-clippy、py
 Rust projections benchmark 沿用 release、内存 SQLite、200 次采样和已有预热；inbox benchmark 沿用磁盘 SQLite、201 次采样排除首个值。编排器按现有输出提取每轮的中位数、可用的 P95 和写锁等待。缺少预期测量字段会失败。命令耗时包含构建和启动，不能当作查询延迟；inbox 没有测 P95，不推算补齐。
 
 编排器测试位于 tests/test_acceptance_runner.py，使用临时脚本验证失败传播、依赖阻塞、环境隔离、残留检测和测量解析，不启动容器。现有查询基线见 [重构验收](baselines/2026-11-30-grant-refactor.md)。CLI/MCP 端到端和调度耗时仍未覆盖；本轮不扩充测量对象或设性能门槛。
+
+## 代码治理检查
+
+quick 组中的 Rust 检查通过 `cargo test --test architecture` 执行架构边界与检查器自身用例。`architecture.toml` 的未知字段、错误类型、失效路径和引用冲突会在源码检查前被拒绝；领域隔离使用真实编译，其他现有源码规则仍是有明确范围的文本检查。
+
+`clippy` 入口现在运行 `python3 tests/sqlite_policy.py`：先执行原有全目标 Clippy，再离线编译 SQLite 构造入口的负向及合法例外 fixture。依赖 Python、Cargo 与 Clippy；不启动容器，不执行 fixture 中的数据库操作。单独运行原来的 Cargo Clippy 命令仍会执行生产代码策略，但不验证策略 fixture。配置随 Cargo 包携带，升级 rusqlite 时应复查构造函数清单。

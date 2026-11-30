@@ -46,6 +46,7 @@ pub(super) fn confirm(db: &Connection, run: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
     use crate::store::{get, uid};

@@ -11,7 +11,7 @@ id = "rust"
 group = "quick"
 argv = ["cargo", "test", "--offline", "--quiet"]
 requires = ["cargo", "rustc", "python3"]
-helpers = []
+helpers = ["tests/architecture.py", "tests/test_architecture.py", "architecture.toml"]
 
 [[checks]]
 id = "provenance"
@@ -268,9 +268,9 @@ helpers = []
 [[checks]]
 id = "clippy"
 group = "quick"
-argv = ["cargo", "clippy", "--offline", "--all-targets", "--", "-D", "warnings"]
-requires = ["cargo", "cargo-clippy"]
-helpers = []
+argv = ["python3", "tests/sqlite_policy.py"]
+requires = ["cargo", "cargo-clippy", "python3"]
+helpers = ["clippy.toml", "tests/fixtures/sqlite-constructors.rs"]
 
 [[checks]]
 id = "acceptance-runner"

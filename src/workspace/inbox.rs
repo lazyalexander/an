@@ -190,6 +190,7 @@ fn consume_review_approval(db: &Connection, approval: &str, receipt: &str) -> Re
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod approval_tests {
     use super::*;
 

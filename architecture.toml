@@ -1,4 +1,7 @@
 # Checked by tests/architecture.rs in a normal cargo test run.
+# Exact section/field schema is validated before reading sources. Paths are
+# repository-relative; readers/callers must be listed when adding new modules.
+# SQL/facade checks are conservative text checks, not full dependency analysis.
 [domain]
 source = "src/provenance/domain.rs"
 # The checker compiles the domain in isolation with only these Cargo dependencies.

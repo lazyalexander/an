@@ -228,4 +228,5 @@ pub(crate) fn dispatch_locked(
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests;

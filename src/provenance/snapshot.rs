@@ -243,6 +243,7 @@ pub(super) fn check_review(
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
 

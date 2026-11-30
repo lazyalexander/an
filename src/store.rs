@@ -17,6 +17,10 @@ pub fn root() -> Result<PathBuf> {
         .create(&path)?;
     Ok(path.canonicalize()?)
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "central registry connection factory"
+)]
 pub fn connect() -> Result<Connection> {
     let db = Connection::open(root()?.join("registry.sqlite3"))?;
     db.busy_timeout(crate::config::load()?.seconds("sqlite_busy_s"))?;

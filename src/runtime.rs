@@ -372,6 +372,7 @@ pub fn register(db: &mut Connection, reference: &str) -> Result<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod cached_admission_tests {
     use super::*;
 

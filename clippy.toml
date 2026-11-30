@@ -1,0 +1,12 @@
+# Audited against rusqlite 0.36. Recheck constructor paths when upgrading it.
+# This is a connection-creation boundary, not a restriction on all SQL access.
+disallowed-methods = [
+    { path = "rusqlite::Connection::open", reason = "Open production registry connections through crate::store::connect." },
+    { path = "rusqlite::Connection::open_in_memory", reason = "Open production registry connections through crate::store::connect." },
+    { path = "rusqlite::Connection::open_with_flags", reason = "Open production registry connections through crate::store::connect." },
+    { path = "rusqlite::Connection::open_with_flags_and_vfs", reason = "Open production registry connections through crate::store::connect." },
+    { path = "rusqlite::Connection::open_in_memory_with_flags", reason = "Open production registry connections through crate::store::connect." },
+    { path = "rusqlite::Connection::open_in_memory_with_flags_and_vfs", reason = "Open production registry connections through crate::store::connect." },
+    { path = "rusqlite::Connection::from_handle", reason = "Do not bypass registry setup through a raw SQLite handle." },
+    { path = "rusqlite::Connection::from_handle_owned", reason = "Do not bypass registry setup through a raw SQLite handle." },
+]

@@ -161,6 +161,7 @@ pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
 

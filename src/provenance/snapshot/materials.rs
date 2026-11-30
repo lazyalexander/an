@@ -92,6 +92,7 @@ pub(super) fn references(view: &Value) -> Result<Vec<BlockRef>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
 

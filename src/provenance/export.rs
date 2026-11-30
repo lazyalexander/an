@@ -209,6 +209,7 @@ fn export_event(tx: &Transaction, group: &Delivery, result: &Value) -> Result<()
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
 

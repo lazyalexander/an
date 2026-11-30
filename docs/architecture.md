@@ -32,3 +32,13 @@ The earlier Studio-centered proposal remains in [repository history](https://git
 | A graph node kind | [Admission](../src/graph/admission.rs) and [scheduler](../src/graph/scheduler.rs) | Validate before recording the graph revision. Commit permission consumption together with its result. |
 
 Run the architecture test after changing module boundaries. Its [TOML contract](../architecture.toml) covers the domain dependencies, CLI and MCP entry points, inbox storage access, the grant record adapter for authentication and snapshot delegation, and the collector boundary.
+
+## Executable governance
+
+The [phased Rust refactoring record (中文)](rust-refactoring.zh-CN.md) tracks the current governance work and its acceptance boundary.
+
+The architecture checker rejects unknown/missing fields, invalid types, duplicate entries, missing or escaping paths, and inconsistent adapter references before checking source boundaries. Its own positive and negative cases run through `cargo test --test architecture`. Domain dependency isolation uses a real Cargo compilation; the facade, SQL table, grant-storage and include checks remain conservative text checks. They are not complete Rust name resolution or SQL analysis, and new governed callers must be registered in `architecture.toml`.
+
+Production SQLite connections must go through `store::connect`. `Cargo.toml` denies Clippy's `disallowed_methods`, while `clippy.toml` lists all connection constructors audited against rusqlite 0.36, including raw-handle constructors. The factory has a function-local expectation; isolated test modules have explicit exceptions. Audit this list and `tests/fixtures/sqlite-constructors.rs` whenever rusqlite changes. This does not restrict all SQL access or replace transaction/authorization checks.
+
+`python3 tests/acceptance.py --check clippy` runs repository Clippy and compiles constructor fixtures to demonstrate rejection (including an imported alias) and legitimate factory/test exceptions. Plain `cargo clippy --offline --all-targets -- -D warnings` enforces the production policy but does not exercise the fixtures. The new checks use the existing local acceptance path; no remote CI is configured.

@@ -359,6 +359,7 @@ pub fn public(mut card: Value) -> Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
     #[test]

@@ -164,6 +164,7 @@ pub(crate) fn after_finish(db: &mut Connection, task: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
 

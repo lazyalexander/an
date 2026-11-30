@@ -12,6 +12,10 @@ struct Fixture {
     turn: Option<String>,
 }
 impl Fixture {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "isolated historical registry fixture"
+    )]
     fn new() -> Self {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&root).unwrap();

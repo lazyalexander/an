@@ -81,6 +81,7 @@ fn project(id: &str, record: Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
 mod tests {
     use super::*;
     use crate::store::put;
