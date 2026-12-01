@@ -1,0 +1,20 @@
+#!/usr/local/bin/python3
+import json
+from pathlib import Path
+
+original = Path("/input/source/original.md").read_text()
+reviews = json.loads(Path("/input/reviews/reviews.json").read_text())
+if len(reviews) != 2:
+    raise ValueError("Expected two proposed edits")
+drafts = {}
+for label, edit in zip("AB", reviews):
+    paragraphs = original.split("\n\n")
+    before = edit["before"]
+    matches = [i for i, p in enumerate(paragraphs) if p.rstrip("\n") == before]
+    if len(matches) != 1 or not before or not isinstance(edit["after"], str):
+        raise ValueError("Expected one matching paragraph")
+    index = matches[0]
+    paragraphs[index] = edit["after"] + paragraphs[index][len(before):]
+    drafts[label] = "\n\n".join(paragraphs)
+Path("/output/candidates.json").write_text(json.dumps(drafts, ensure_ascii=False))
+Path("/output/preparation.txt").write_text("Prepared two independently revised drafts.\n")

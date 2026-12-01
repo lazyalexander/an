@@ -126,7 +126,15 @@ pub(super) fn load(
                 .is_some_and(|a| a.contains(&json!(image))),
         "Driver requires a read-only spool"
     );
-    let platform = runtime::require(db, image)?["platform"].clone();
+    let admission = runtime::require(db, image)?;
+    ensure!(
+        !crate::manifest::operations::fixed(&admission["manifest"])
+            || !t["editable"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(image))),
+        "Fixed operation requires read-only spool"
+    );
+    let platform = admission["platform"].clone();
     let graph = if parallel {
         find(db, "graph", task)?
     } else {

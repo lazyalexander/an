@@ -87,7 +87,7 @@ pub(super) fn read(
             if is_model {
                 matches!(kind, "input" | "output")
             } else {
-                matches!(kind, "input" | "work" | "code" | "log")
+                matches!(kind, "input" | "work" | "code" | "log" | "audit")
             },
             "Unknown evidence type"
         );

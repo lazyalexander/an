@@ -59,3 +59,21 @@ panels:
 | `confirm` | Boolean `confirmed` |
 
 Use `decision.extra` to add required text or coordinate fields. Every surface, including a custom HTML one, requires a decision. A delivery panel declares `kind: delivery` and only presents the bound published files. The [Markdown review manifest](../examples/markdown_review/spool/spool.yaml) declares a choice between two frozen suggestions.
+
+### Fixed headless operations in an.spool/v3
+
+A v3 image packages a name, summary and a nonempty operations map. Each operation declares its summary, an executable under /spool/code, an ordered list of parameters, named inputs, public output filenames and audit filenames. Registration checks the executable in the pinned image export. All parent directories must be real directories. Load a v3 spool read-only.
+
+Use an_catalog or an_skill to discover the admitted interface. Submit an operation name, named parameters and a selection of declared output filenames. Each parameter supplies one positional argument from the declared choices. The same resolution runs at graph admission and instance submission. The CLI accepts `an run --task TASK --instance INSTANCE --operation OP --parameters '{"ending":"lf"}' --inputs INPUT_MAP --output revised.md`. Legacy v1/v2 images keep their existing argv interface.
+
+Public outputs and audit files are regular files directly under /output. The operation must produce every selected output and every declared audit file. Both consume the existing output budget. Only selected public outputs enter the private candidate, MCP transfer and graph ports. To inspect a declared audit file set, request graph evidence with type `audit` under the existing preview permission. Other scratch files are cleared before the next run.
+
+The [fixed Markdown manifest](../examples/markdown_review/fixed/spool.yaml) declares prepare and finalize. Its [review application](../examples/markdown_review/review_app.py) runs outside the spool and exposes a local GUI through a task-granted MCP artifact tool. The agent sends the private candidate run as an_source and the waiting attempt ID as an_graph_attempt. An checks both before opening the tool and before importing its answer. An imports the selected answer as an immutable artifact. Declare an `mcp_result` node with the granted `tool`, a single candidate input from a single-output run and the output `result`. Submit `mcp_results: [{"node":"review-0","attempt":"...","artifact":"artifact-..."}]` against the current graph revision to complete the waiting node. An verifies the waiting attempt, producing run, task and current tool grant. A later run consumes `{"node":"review-0","port":"result"}` through the ordinary DAG. Re-review appends new nodes.
+
+Build and exercise this workflow from the repository root. The acceptance fixture uses its own temporary task and registry and grants its test transfers. The Python interpreter needs the MCP SDK. Automated review uses Chrome and playwright-core (optionally set PLAYWRIGHT_CORE to the module path). Use --interactive to choose both drafts yourself.
+
+```sh
+cargo build --locked
+container build -t an-markdown-review:fixed-v3 examples/markdown_review/fixed
+python3 tests/fixed_review.py
+```

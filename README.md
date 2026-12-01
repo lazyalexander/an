@@ -14,6 +14,8 @@ The [headless minutes example](examples/minutes/provenance.py) follows one decis
 
 Pressure drawing, CAD, image providers and the visual composition benchmark live on the [visual experiment branch](https://github.com/lazyalexander/an/tree/experiment/visual-studio). Published files can still be opened, exported or used as the original input of a new task on `dev`. Run unfinished visual workflows on the experiment branch.
 
+The fixed-operation Markdown example sends two drafts to a separate MCP review application. The graph waits for a browser selection and the same read-only spool produces the final draft. [Run the example](docs/spool-images.md#fixed-headless-operations-in-anspoolv3)
+
 [Architecture](docs/architecture.md) · [Spool image format](docs/spool-images.md) · [Workspace bindings](docs/workspaces.md) · [Permissions](docs/permissions.md) · [Incremental tasks and Studio](docs/graph-studio.md) · [Configuration](docs/configuration.md)
 
 [Backend roadmap](docs/backend-roadmap.zh-CN.md) · [Capability inventory](capabilities.toml)

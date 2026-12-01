@@ -267,6 +267,11 @@ fn step(
         bound
     };
     state["bindings"] = bound.clone();
+    if node["kind"] == "mcp_result" {
+        state["waiting_reason"] = json!({"reason":"mcp_result","tool":node["tool"]});
+        AttemptStatus::Waiting.write(state);
+        return Ok(());
+    }
     if matches!(node["kind"].as_str(), Some("run" | "expand")) {
         return run::schedule(db, task, graph, node, bound, state, lock);
     }

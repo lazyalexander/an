@@ -1,0 +1,11 @@
+#!/usr/local/bin/python3
+import json
+from pathlib import Path
+import sys
+
+drafts = json.loads(Path("/input/candidates/candidates.json").read_text())
+choice = json.loads(Path("/input/decision/data").read_text())["choice"]
+if choice not in ("A", "B"):
+    raise ValueError("Unknown reviewer choice")
+ending = {"lf": "\n", "crlf": "\r\n"}[sys.argv[1]]
+Path("/output/revised.md").write_bytes(drafts[choice].replace("\n", ending).encode())

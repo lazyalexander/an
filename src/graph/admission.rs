@@ -81,6 +81,7 @@ pub(super) fn append_nodes(
         }
         ensure!(!nodes.contains_key(id), "Existing node {id}");
         match field(node, "kind")? {
+            "mcp_result" => super::bridge::validate(db, record, node)?,
             "model" => validate_model(record, node)?,
             "run" | "expand" => validate_command(db, record, node)?,
             "surface" => {
@@ -184,7 +185,11 @@ fn validate_command(db: &Connection, record: &Value, node: &Value) -> Result<()>
     if let Some(panels) = manifest.get("panels") {
         crate::panels::validate(panels)?;
     }
-    let ports = manifest["inputs"]
+    let editable = record["editable"]
+        .as_array()
+        .is_some_and(|v| v.contains(&node["spool"]));
+    let (interface, _) = crate::manifest::operations::resolve(&manifest, node, editable)?;
+    let ports = interface["inputs"]
         .as_array()
         .context("Invalid manifest inputs")?;
     for port in ports {
@@ -204,12 +209,6 @@ fn validate_command(db: &Connection, record: &Value, node: &Value) -> Result<()>
             "Undeclared input {name}"
         );
     }
-    let argv: Vec<String> = serde_json::from_value(node["argv"].clone())?;
-    ensure!(
-        argv.first()
-            .is_some_and(|s| !s.is_empty() && !s.starts_with('-')),
-        "Invalid argv"
-    );
     Ok(())
 }
 

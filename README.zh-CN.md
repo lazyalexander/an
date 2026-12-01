@@ -14,6 +14,8 @@ Agent 通过任务级 MCP 编排工作、检验结果，人或获得明确委托
 
 压感绘画、CAD、图像服务和视觉组合评测保存在[视觉实验分支](https://github.com/lazyalexander/an/tree/experiment/visual-studio)。`dev` 可以打开和导出已发布的视觉文件，也能用原交付创建新任务。尚在编辑的视觉任务请在实验分支继续。
 
+固定操作版 Markdown 审阅把两份候选稿交给独立的 MCP 审阅应用。graph 等待浏览器选择，再用同一只读 spool 生成定稿。[运行示例与协议](docs/spool-images.md#fixed-headless-operations-in-anspoolv3)
+
 [架构](docs/architecture.md) · [Spool 镜像规范](docs/spool-images.md) · [工作区绑定](docs/workspaces.md) · [权限机制](docs/permissions.md) · [增量任务与宏 UI](docs/graph-studio.md) · [配置](docs/configuration.md)
 
 [后端目标与进度](docs/backend-roadmap.zh-CN.md) · [能力清单](capabilities.toml)

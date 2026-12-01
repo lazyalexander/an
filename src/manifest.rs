@@ -5,6 +5,7 @@ use yaml_rust2::{
     parser::{Event, Parser},
     scanner::TScalarStyle,
 };
+pub(crate) mod operations;
 pub const LIMIT: u64 = 65536;
 pub fn parse(raw: &[u8]) -> Result<Value> {
     ensure!(raw.len() <= LIMIT as usize, "spool.yaml exceeds 64 KiB");
@@ -26,6 +27,17 @@ pub fn parse(raw: &[u8]) -> Result<Value> {
     );
     let mut keys = vec!["schema", "name", "summary", "inputs", "outputs"];
     match value["schema"].as_str() {
+        Some("an.spool/v3") => {
+            fields(
+                &value,
+                &["schema", "name", "summary", "operations"],
+                "manifest",
+            )?;
+            name(&value["name"], "name")?;
+            description(&value["summary"], "summary")?;
+            operations::validate(&value["operations"])?;
+            return Ok(value);
+        }
         Some("an.spool/v1") => (),
         Some("an.spool/v2") => {
             keys.push("panels");
@@ -36,6 +48,11 @@ pub fn parse(raw: &[u8]) -> Result<Value> {
     fields(&value, &keys, "manifest")?;
     name(&value["name"], "name")?;
     description(&value["summary"], "summary")?;
+    ports(&value, false)?;
+    Ok(value)
+}
+
+fn ports(value: &Value, filenames: bool) -> Result<()> {
     for direction in ["inputs", "outputs"] {
         let mut seen = HashSet::new();
         for (i, p) in value[direction]
@@ -54,7 +71,11 @@ pub fn parse(raw: &[u8]) -> Result<Value> {
                 );
             }
             fields(p, &keys, &path)?;
-            name(&p["name"], &format!("{path}.name"))?;
+            if filenames && direction == "outputs" {
+                operations::filename(&p["name"])?;
+            } else {
+                name(&p["name"], &format!("{path}.name"))?;
+            }
             ensure!(seen.insert(p["name"].as_str()), "{path}.name: duplicate");
             description(&p["description"], &format!("{path}.description"))?;
             let mut types = HashSet::new();
@@ -72,7 +93,7 @@ pub fn parse(raw: &[u8]) -> Result<Value> {
             }
         }
     }
-    Ok(value)
+    Ok(())
 }
 fn node<I: Iterator<Item = char>>(
     parser: &mut Parser<I>,

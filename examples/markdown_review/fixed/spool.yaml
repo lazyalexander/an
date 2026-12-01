@@ -1,0 +1,25 @@
+schema: an.spool/v3
+name: markdown-review
+summary: Prepare two Markdown drafts and finalize the draft selected by the reviewer.
+operations:
+  prepare:
+    summary: Apply each proposed paragraph replacement independently.
+    entrypoint: /spool/code/prepare
+    parameters: []
+    inputs:
+      - {name: source, description: Original original.md, media_types: [text/markdown], required: true}
+      - {name: reviews, description: Two paragraph replacements in reviews.json, media_types: [application/json], required: true}
+    outputs:
+      - {name: candidates.json, description: Drafts A and B keyed by label, media_types: [application/json]}
+    audit: [preparation.txt]
+  finalize:
+    summary: Deliver the reviewed draft.
+    entrypoint: /spool/code/finalize
+    parameters:
+      - {name: ending, description: Output line endings, choices: [lf, crlf]}
+    inputs:
+      - {name: candidates, description: Prepared candidates.json, media_types: [application/json], required: true}
+      - {name: decision, description: GUI selection from the MCP artifact bridge, media_types: [application/json], required: true}
+    outputs:
+      - {name: revised.md, description: Selected Markdown draft, media_types: [text/markdown]}
+    audit: []
