@@ -127,7 +127,7 @@ class Host:
     def cleanup(self):
         if self.task:
             self.call("graph", "--task", self.task, "control", body={"action": "stop"})
-            self.graph("finish")
+            return self.graph("finish")
 
 
 def endpoint(artifact, block, version=1):

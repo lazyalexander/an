@@ -21,6 +21,13 @@ requires = ["an", "python3"]
 helpers = []
 
 [[checks]]
+id = "minutes-agent-trial"
+group = "agent-trial"
+argv = ["python3", "tests/agent_trial.py"]
+requires = ["prebuilt-an", "python3", "codex", "container", "image:an-minutes-organize:provenance", "image:an-minutes-format:confirmation"]
+helpers = ["examples/minutes/provenance.py", "tests/provenance_host.py"]
+
+[[checks]]
 id = "minutes"
 group = "system"
 argv = ["python3", "examples/minutes/provenance.py"]

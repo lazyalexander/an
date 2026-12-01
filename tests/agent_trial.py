@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Measure a fresh agent using An's MCP gateway on the minutes fixture."""
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from acceptance.runtime import environment, prerequisites
+from provenance_host import Host, ROOT
+
+sys.path.insert(0, str(ROOT))
+from examples.minutes.provenance import IMAGES, create_task
+
+AN = ROOT / "target/debug/an"
+PROMPT = "Turn the meeting minutes in this task into a formatted announcement and give me the final file."
+PUBLISH_GRACE_SECONDS = 60
+DEFAULT_AGENT = "codex exec --json --ephemeral --skip-git-repo-check"
+
+
+def summarize(events, report):
+    calls = {}
+    errors = []
+    with events.open("rb") as stream:
+        for number, line in enumerate(stream, 1):
+            try:
+                event = json.loads(line)
+            except (UnicodeError, ValueError):
+                report["diagnostics"].append(f"Invalid JSONL on line {number}")
+                continue
+            kind = event.get("type")
+            item = event.get("item") or {}
+            if kind in ("error", "turn.failed"):
+                errors.append(event.get("message") or (event.get("error") or {}).get("message"))
+            if item.get("type") == "agent_message" and kind == "item.completed":
+                report["final_message"] = item["text"]
+            if item.get("type") != "mcp_tool_call" or item.get("server") != "an":
+                continue
+            tool = item["tool"]
+            calls[item["id"]] = tool
+            if kind != "item.completed":
+                continue
+            result = item.get("result") or {}
+            if item.get("error") or item.get("status") == "failed" or result.get("isError"):
+                message = (item.get("error") or {}).get("message") or "\n".join(
+                    block["text"] for block in result.get("content", []) if block.get("text")
+                )
+                # Codex preserves a failed An tool result, but emits no result
+                # when the client cannot complete the call (e.g. approval or transport).
+                source = "an" if item.get("result") is not None else "agent_or_transport"
+                report["tool_errors"].append({"tool": tool, "error_source": source,
+                                              "message": message or "No message supplied"})
+    report["tool_calls"] = dict(sorted(Counter(calls.values()).items()))
+    report["an_graph_state_calls"] = report["tool_calls"].get("an_graph_state", 0)
+    report["total_an_mcp_calls"] = len(calls)
+    report["agent_errors"] = errors
+
+
+def service_permissions(host, report):
+    # An enforces the workspace flow policy before creating these requests.
+    card = host.call("permission", "intent-show", "--task", host.task)
+    if isinstance(card, dict) and card.get("status") == "pending":
+        host.call("permission", "intent-decide", "--task", host.task,
+                  "--request-id", card["id"], "--decision", "allow")
+        report["auto_approved_permissions"] += 1
+    for request in host.call("permission", "pending", "--task", host.task):
+        host.approve(request["id"])
+        report["auto_approved_permissions"] += 1
+
+
+def service_host(host, report):
+    service_permissions(host, report)
+    for panel in host.call("decision", "list", "--task", host.task):
+        if panel["decision"]["type"] != "confirm":
+            continue
+        choice = {"confirmed": True}
+        host.call("decision", "answer", "--task", host.task, "--node", panel["node"],
+                  "--request", panel["request"], "--json", "-", body=choice)
+        answer = dict(node=panel["node"], request=panel["request"], title=panel["title"], choice=choice)
+        report["panel_answers"].append(answer)
+        report["auto_answered_panels"] += 1
+        print(f"Answered panel: {json.dumps(answer, ensure_ascii=False)}", flush=True)
+
+
+def run_agent(host, command, args, cwd, output, report):
+    env = environment()
+    codex_home = host.home / "codex"
+    codex_home.mkdir(mode=0o700)
+    auth = Path(env.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+    if auth.is_file():
+        shutil.copyfile(auth, codex_home / "auth.json")
+        (codex_home / "auth.json").chmod(0o600)
+    env["CODEX_HOME"] = str(codex_home)
+    token = host.call("permission", "delegate", "--task", host.task)["agent_token"]
+    config = {
+        "command": str(AN), "args": ["mcp", "--task", host.task],
+        "env.AN_HOME": host.env["AN_HOME"], "env.AN_AGENT_TOKEN": token,
+        "required": True, "default_tools_approval_mode": "approve",
+    }
+    argv = [*command, "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"']
+    for key, value in config.items():
+        argv.extend(["-c", f"mcp_servers.an.{key}={json.dumps(value, ensure_ascii=False)}"])
+    # Trust only this empty working directory for the duration of the invocation.
+    directory = json.dumps(str(cwd), ensure_ascii=False)
+    project = 'projects={' + directory + ' = {trust_level = "trusted"}}'
+    argv.extend(["-c", project, "--", args.agent_prompt])
+    start = time.monotonic()
+    with (output / "events.jsonl").open("wb") as events, (output / "stderr.log").open("wb") as log:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=events, stderr=log,
+                                cwd=cwd, env=env, start_new_session=True)
+
+        def kill_group():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        def expire():
+            if proc.poll() is None:
+                report["timed_out"] = True
+                kill_group()
+
+        timer = threading.Timer(args.timeout, expire)
+        timer.start()
+        try:
+            while proc.poll() is None:
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    service_host(host, report)
+                    if report["delivery_first_observed"] is None and deliveries(host):
+                        report["delivery_first_observed"] = (
+                            "before_agent_exit" if proc.poll() is None else "at_exit_check"
+                        )
+        finally:
+            timer.cancel()
+            timer.join()
+            kill_group()
+            report["agent_exit_code"] = proc.wait()
+            report["wall_seconds"] = round(time.monotonic() - start, 3)
+
+
+def deliveries(host):
+    # The workspace is new and contains exactly one task. Include direct publish
+    # and graph delivery, both exposed by the workspace deliveries command.
+    rows = []
+    after = 0
+    while True:
+        page = host.call("deliveries", "--task", host.task, "--after", str(after))
+        rows.extend({"id": row["id"], "files": row["files"]} for row in page["items"] if row["files"])
+        after = page["next"]
+        if after is None:
+            return rows
+
+
+def wait_for_publication(host, report):
+    deadline = time.monotonic() + PUBLISH_GRACE_SECONDS
+    if deliveries(host):
+        # The public delivery list has no publication timestamp. A delivery
+        # first visible here could have landed on either side of process exit.
+        if report["delivery_first_observed"] is None:
+            report["delivery_first_observed"] = "at_exit_check"
+        return
+    while time.monotonic() < deadline:
+        service_host(host, report)
+        if deliveries(host):
+            report["delivery_first_observed"] = "after_agent_exit"
+            return
+        time.sleep(0.5)
+
+
+def cleanup(host):
+    result = host.cleanup()
+    deadline = time.monotonic() + 30
+    while result and result["cleanup_pending"]:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Instances still unloading: {result['cleanup_pending']}")
+        time.sleep(0.5)
+        result = host.graph("finish")
+
+
+def write_report(output, report):
+    (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    lines = ["# Minutes agent trial", "", f"Success: {report['success']}",
+             f"Host auto-approved permission requests: {report['auto_approved_permissions']}",
+             f"Host auto-answered panels: {report['auto_answered_panels']}",
+             f"Delivery first observed: {report['delivery_first_observed'] or 'none'}",
+             f"an_graph_state calls: {report['an_graph_state_calls']}",
+             f"Total An MCP calls: {report['total_an_mcp_calls']}",
+             f"Agent wall time (seconds): {report['wall_seconds']}",
+             f"Agent exit code: {report['agent_exit_code']}", f"Timed out: {report['timed_out']}"]
+    for title, values in [
+        ("Panel answers", [json.dumps(r, ensure_ascii=False) for r in report["panel_answers"]]),
+        ("Published files", [f"{r['id']} — {', '.join(r['files'])}" for r in report["deliveries"]]),
+        ("An MCP calls", [f"{tool}: {count}" for tool, count in report["tool_calls"].items()]),
+        ("Tool errors", [f"{r['tool']} [{r['error_source']}]: {r['message']}" for r in report["tool_errors"]]),
+        ("Diagnostics", report["diagnostics"] + report["agent_errors"]),
+    ]:
+        lines.extend(["", f"## {title}", "", *([f"- {v}" for v in values] or ["None"])])
+    lines.extend(["", "## Final agent message", "", report["final_message"] or "(none)", ""])
+    (output / "report.md").write_text("\n".join(lines))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--agent-prompt", default=PROMPT, help="Task sentence passed to the agent")
+    parser.add_argument("--agent-cmd", default=DEFAULT_AGENT,
+                        help="Command prefix accepting Codex -c overrides and emitting exec JSONL "
+                             f"(default: {DEFAULT_AGENT})")
+    parser.add_argument("--timeout", type=int, default=900, help="Agent time limit in seconds (default: 900)")
+    args = parser.parse_args()
+    try:
+        command = shlex.split(args.agent_cmd)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.timeout < 1 or not command or not args.agent_prompt.strip():
+        parser.error("Supply a positive timeout, a command and a task prompt")
+    exe = shutil.which(command[0])
+    if not exe:
+        parser.exit(2, f"Missing agent executable: {command[0]}\n")
+    command[0] = os.path.abspath(exe)
+    requirements = ["prebuilt-an", "container", *[f"image:{image}" for image in IMAGES]]
+    reasons = prerequisites({"requires": requirements}, ROOT, environment(), None)
+    if reasons:
+        parser.exit(2, "\n".join(reasons) + "\n")
+    output = ROOT / "target/agent-trial" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    output.mkdir(mode=0o700, parents=True)
+    print(f"Trial report: {output / 'report.json'}", flush=True)
+    report = dict(prompt=args.agent_prompt, success=None, deliveries=[], agent_exit_code=None,
+                  timed_out=False, wall_seconds=None, tool_calls={}, tool_errors=[], final_message=None,
+                  agent_errors=[], diagnostics=[], auto_approved_permissions=0, auto_answered_panels=0,
+                  panel_answers=[], delivery_first_observed=None, an_graph_state_calls=0, total_an_mcp_calls=0)
+    with tempfile.TemporaryDirectory(prefix="an-agent-trial-") as tmp:
+        host = Host(Path(tmp))
+        host.env = {**environment(), "AN_HOME": host.env["AN_HOME"]}
+        try:
+            create_task(host, secrets.token_hex(32))
+            cwd = (host.home / "agent").resolve()
+            cwd.mkdir()
+            run_agent(host, command, args, cwd, output, report)
+            wait_for_publication(host, report)
+        except (KeyboardInterrupt, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            report["diagnostics"].append(str(exc) or type(exc).__name__)
+        finally:
+            try:
+                if host.task:
+                    report["deliveries"] = deliveries(host)
+                    report["success"] = bool(report["deliveries"])
+                    if report["success"] and report["delivery_first_observed"] is None:
+                        report["delivery_first_observed"] = "at_final_check"
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                report["diagnostics"].append(f"Delivery check failed: {exc}")
+            finally:
+                try:
+                    cleanup(host)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    report["diagnostics"].append(f"Task cleanup failed: {exc}")
+    events = output / "events.jsonl"
+    if events.exists():
+        try:
+            summarize(events, report)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            report["diagnostics"].append(f"Unexpected agent event format: {exc}")
+    write_report(output, report)
+    clean_exit = report["agent_exit_code"] == 0 and not report["timed_out"]
+    return 0 if report["success"] and clean_exit and not report["diagnostics"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

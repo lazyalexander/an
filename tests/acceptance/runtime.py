@@ -48,6 +48,8 @@ def prerequisites(check, root, env, image):
         tool = "cargo" if requirement == "an" else requirement
         if tool in TOOLS and not shutil.which(tool, path=env.get("PATH")):
             reasons.append(f"Missing executable: {tool}")
+        elif requirement == "prebuilt-an" and not os.access(root / "target/debug/an", os.X_OK):
+            reasons.append("Missing target/debug/an; run cargo build --locked")
         elif requirement == "container":
             try:
                 inventory(root, env)

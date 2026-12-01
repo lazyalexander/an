@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from provenance_host import Host, content, endpoint, output, version
 
 FIXTURE = Path(__file__).with_name("minutes.json")
+IMAGES = ("an-minutes-organize:provenance", "an-minutes-format:confirmation")
 COMMAND = ["python3", "/spool/code/process.py"]
 
 
@@ -30,13 +31,7 @@ def step(name, spool, port, source, file, *options):
 
 
 def create_task(host, owner_key):
-    organize, formatter = (
-        host.call("register", image)
-        for image in (
-            "an-minutes-organize:provenance",
-            "an-minutes-format:confirmation",
-        )
-    )
+    organize, formatter = (host.call("register", image) for image in IMAGES)
     workspace = host.call(
         "workspace",
         "create",

@@ -29,6 +29,20 @@ python3 tests/acceptance.py --capability review-authority
 
 可靠性故障注入必须逐项使用 `--check` 并提供 `--image`；选整个 reliability 组或包含它的能力会被拒绝。它们会影响本机测试执行，仅在另行安排的验收任务中运行。runtime-reboot 始终记为 manual / skipped 并指向人工规程，入口不会重启或关闭主机。
 
+## 真实 agent 试验
+
+先运行 `cargo build --locked`，启动 Apple Container，并备好本地镜像 `an-minutes-organize:provenance` 和 `an-minutes-format:confirmation`。默认使用已配置模型访问权限的 Codex CLI，会调用真实模型。显式选择此组才会运行试验。
+
+```sh
+python3 tests/acceptance.py --group agent-trial
+# 也可直接运行，自定义任务或时限（默认 900 秒）
+python3 tests/agent_trial.py --agent-prompt "把本任务的会议纪要整理成公告并交付最终文件。" --timeout 600
+```
+
+试验复用 minutes 工作区的输入、spool 和流转策略，从空目录启动新会话，只给 agent 一句任务说明。宿主自动批准该任务在工作区策略内提出的路由和权限请求。用 `--agent-cmd` 可替换启动命令；适配器需接受 Codex 风格的 `-c` 配置和 `--` 后的提示，并输出兼容的 JSONL 事件。
+
+每次试验的原始事件、标准错误及 JSON、Markdown 报告保存在 `target/agent-trial/<UTC 时间戳>/`。报告按工具名统计 An MCP 调用，保留错误、agent 最终回复和运行耗时。成功表示 An 在本次工作区内列出了含文件的交付记录，公告内容质量需另行评阅。
+
 ## 结果与隔离
 
 每轮报告存入 `target/acceptance/<时间与随机标识>/report.json`，已受仓库忽略规则保护。报告保存提交、工作树文件散列、工具及机器信息、逐项退出码、耗时、跳过或阻塞原因、清理结果和原始数值。每个入口有单独日志，报告和用例目录使用私有权限；不打印宿主环境或完整容器配置。
@@ -41,7 +55,7 @@ python3 tests/acceptance.py --capability review-authority
 
 ## 清单与测量协议
 
-schema_version 2 的 requires 支持 cargo、rustc、rustfmt、cargo-clippy、python3、an（构建当前 CLI）、container（服务库存可读取）、image:<本地镜像>、image（调用者传入的镜像）。人工项目使用 procedure，不提供 argv。编排器校验重复 ID、依赖名、参数占位及 capability 对入口的引用。
+schema_version 2 的 requires 支持 cargo、rustc、rustfmt、cargo-clippy、python3、codex、prebuilt-an（已有的 target/debug/an）、an（构建当前 CLI）、container（服务库存可读取）、image:<本地镜像>、image（调用者传入的镜像）。人工项目使用 procedure，不提供 argv。编排器校验重复 ID、依赖名、参数占位及 capability 对入口的引用。
 
 Rust projections benchmark 沿用 release、内存 SQLite、200 次采样和已有预热；inbox benchmark 沿用磁盘 SQLite、201 次采样排除首个值。编排器按现有输出提取每轮的中位数、可用的 P95 和写锁等待。缺少预期测量字段会失败。命令耗时包含构建和启动，不能当作查询延迟；inbox 没有测 P95，不推算补齐。
 

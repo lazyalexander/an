@@ -2,8 +2,8 @@
 import re
 import tomllib
 
-GROUPS = ("quick", "system", "benchmark", "reliability", "manual")
-TOOLS = {"cargo", "rustc", "rustfmt", "cargo-clippy", "python3"}
+GROUPS = ("quick", "system", "benchmark", "reliability", "manual", "agent-trial")
+TOOLS = {"cargo", "rustc", "rustfmt", "cargo-clippy", "python3", "codex"}
 
 
 def load(path):
@@ -23,7 +23,7 @@ def load(path):
         elif not isinstance(check.get("argv"), list) or not check["argv"] or not all(isinstance(arg, str) for arg in check["argv"]):
             raise ValueError("Expected nonempty argv")
         for requirement in check["requires"]:
-            if requirement not in TOOLS | {"an", "container", "image"} and not requirement.startswith("image:"):
+            if requirement not in TOOLS | {"an", "prebuilt-an", "container", "image"} and not requirement.startswith("image:"):
                 raise ValueError(f"Unknown prerequisite: {requirement}")
         placeholders = {name for arg in check.get("argv", []) for name in re.findall(r"\{([^{}]+)\}", arg)}
         if placeholders != set(check.get("parameters", [])) or placeholders - {"image"}:
