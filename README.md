@@ -4,11 +4,32 @@
 
 English · [简体中文](README.zh-CN.md)
 
-**An tracks how artifacts move through a workspace.** From a sentence in a published announcement, a reviewer can follow a block reference to the exact decision it cites. Starting from that decision, the reviewer can find which documents used it and inspect the evidence they have permission to read.
+**An is the layer between an agent and the programs it needs to run.** The agent tells An what to do through a task-scoped MCP gateway. An turns those instructions into a graph of programs, runs each one in an isolated, digest-pinned spool image, passes outputs along the edges, and hands the final result back to the agent.
 
-The agent plans the work and reviews the results through the task MCP gateway. People or explicitly delegated agents make decisions. An checks permissions, runs headless programs in digest-pinned spool images on Apple Container, and records the versions each run received and produced. Spool authors define how their documents are processed and how their blocks cite sources.
+```
+agent ──MCP──▶ An ──▶ spool A ──▶ spool B ──▶ result ──▶ agent
+                       └──────▶ spool C ──┘
+```
 
-Build the Rust CLI and stdio MCP gateway with `cargo build --release --locked`. Spool execution uses Apple Container.
+Because every step goes through An, it can also check permissions before each run, let people or delegated agents make decisions at gated steps, and record which versions each run received and produced. Later, a reviewer can follow a sentence in the final result back to the decision and inputs behind it. Spool authors define how their programs process documents and how output blocks cite sources. Spools run on Apple Container.
+
+## Quick start
+
+```sh
+cargo build --locked                  # CLI and stdio MCP gateway (target/debug/an)
+python3 tests/acceptance.py           # quick checks: cargo test, no containers
+```
+
+To run the headless minutes example end to end (requires [Apple Container](https://github.com/apple/container)):
+
+```sh
+container build --tag an-minutes-organize:provenance examples/minutes/organize
+container build --tag an-minutes-format:confirmation examples/minutes/format
+python3 examples/minutes/provenance.py
+```
+
+`python3 tests/acceptance.py --list` shows every registered check; use `cargo build --release --locked` for an installable binary.
+
 
 The [headless minutes example](examples/minutes/provenance.py) follows one decision through an announcement, an action list and a later revision. The [Markdown review example](docs/graph-studio.md) shows how Studio presents a choice and lets a person retrieve the revised file and its patch.
 
