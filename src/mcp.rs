@@ -205,6 +205,15 @@ impl Gateway {
                     args.get("an_transfer").is_none(),
                     "Reserved bridge argument"
                 );
+                if let Some(attempt) = args.get("an_graph_attempt") {
+                    crate::graph::check_bridge_call(
+                        &tx,
+                        &self.task,
+                        attempt.as_str().context("Expected graph attempt")?,
+                        &tool_ref,
+                        &args["an_source"],
+                    )?;
+                }
                 crate::transfer::source(&tx, &self.task, &args)?
             } else {
                 None
@@ -245,6 +254,9 @@ impl Gateway {
                 args["an_transfer"] =
                     area.prepare(&tx, source.as_ref().map(|(r, _)| r.as_str()))?;
                 provenance = json!({"task":self.task,"call":id,"server":route.server,"tool":tool_ref,"server_revision":route.revision,"source":source_id});
+                if let Some(attempt) = args.as_object_mut().unwrap().remove("an_graph_attempt") {
+                    provenance["graph_attempt"] = attempt;
+                }
                 authority = permission::stamp(&tx, &self.task)?;
                 transfer = Some(area);
             }
@@ -281,6 +293,15 @@ impl Gateway {
                                 && permission::stamp(&tx, &self.task)? == authority,
                             "Bridge authority changed"
                         );
+                        if let Some(attempt) = provenance["graph_attempt"].as_str() {
+                            crate::graph::check_bridge_call(
+                                &tx,
+                                &self.task,
+                                attempt,
+                                provenance["tool"].as_str().context("Missing bridge tool")?,
+                                &provenance["source"],
+                            )?;
+                        }
                         let receipt = area.finish(&tx, provenance)?;
                         audit["result"] = receipt.clone();
                         Ok(text(receipt))
@@ -487,6 +508,7 @@ pub async fn execute() -> Result<()> {
                         if transfer {
                             if schema["properties"].get("an_transfer").is_none()
                                 || schema["properties"].get("an_source").is_some()
+                                || schema["properties"].get("an_graph_attempt").is_some()
                             {
                                 continue;
                             }
@@ -508,6 +530,7 @@ pub async fn execute() -> Result<()> {
                         }
                         if transfer {
                             props.remove("an_transfer");
+                            props.insert("an_graph_attempt".into(),json!({"type":"string","description":"ID of the waiting mcp_result attempt for this candidate."}));
                             props.insert("an_source".into(),json!({"type":"string","description":"Private candidate run to send to this bridge"}));
                         }
                         props.insert("_an_request_id".into(), json!({"type":"string"}));

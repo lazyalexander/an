@@ -1,7 +1,9 @@
 mod admission;
 use admission::append_nodes;
 mod attempt;
+mod bridge;
 use attempt::AttemptStatus;
+pub(crate) use bridge::check_call as check_bridge_call;
 mod confirmation;
 mod control;
 mod deliveries;
@@ -106,8 +108,15 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
         serde_json::from_value(args.get("retry").cloned().unwrap_or(json!([])))?;
     let supersede: Vec<String> =
         serde_json::from_value(args.get("supersede").cloned().unwrap_or(json!([])))?;
+    let results = args
+        .get("mcp_results")
+        .map(|v| v.as_array().context("Expected MCP results"))
+        .transpose()?;
     ensure!(
-        !additions.is_empty() || !retry.is_empty() || !supersede.is_empty(),
+        !additions.is_empty()
+            || !retry.is_empty()
+            || !supersede.is_empty()
+            || results.is_some_and(|r| !r.is_empty()),
         "Empty submission"
     );
     for id in retry {
@@ -130,6 +139,9 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
             .context("Invalid activity")?
             .remove("waiting_reason");
         state["status"] = json!(AttemptStatus::Superseded);
+    }
+    for result in results.into_iter().flatten() {
+        bridge::accept(&tx, task, &record, &mut graph, result)?;
     }
     append_nodes(&tx, task, &record, &mut graph, additions, None)?;
     let rev = graph["revision"].as_u64().unwrap();

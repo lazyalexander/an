@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 
 mod inputs;
+pub(crate) use inputs::bridge_artifact;
 mod lifecycle;
 mod provision;
 pub(crate) mod records;

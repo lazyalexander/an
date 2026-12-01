@@ -1,8 +1,11 @@
 use super::*;
 
 pub(super) fn validate(nodes: &serde_json::Map<String, Value>) -> Result<()> {
-    // A document surface has two milestones. Only its designated save run can
-    // consume the response before the saved document has been captured.
+    // Legacy document surfaces split response and save into two milestones.
+    // Fixed-operation graphs require the submitted nodes themselves to form a DAG.
+    let strict = nodes
+        .values()
+        .any(|n| n["operation"].is_string() || n["kind"] == "mcp_result");
     let mut dependencies = BTreeMap::new();
     for (id, node) in nodes {
         let mut deps = BTreeSet::new();
@@ -33,10 +36,20 @@ pub(super) fn validate(nodes: &serde_json::Map<String, Value>) -> Result<()> {
                     .is_some_and(|a| a.contains(&json!(port))),
                 "Unknown output {upstream}/{port}"
             );
+            if node["kind"] == "mcp_result" {
+                ensure!(
+                    producer["kind"] == "run" && producer["outputs"] == json!([port]),
+                    "MCP candidate must be a single-output run"
+                );
+            }
+            if producer["kind"] == "mcp_result" {
+                ensure!(node["kind"] == "run", "MCP result requires a run input");
+            }
             deps.insert((
                 upstream,
-                (producer["save"]["node"] == id.as_str()
-                    || producer["continuation"] == id.as_str())
+                !strict
+                    && (producer["save"]["node"] == id.as_str()
+                        || producer["continuation"] == id.as_str())
                     && port == "response",
             ));
         }
@@ -218,5 +231,21 @@ mod tests {
         assert!(response_valid(&schema, &json!({"strokes":[[1,"2"]]})).is_err());
         schema["properties"]["strokes"]["maxItems"] = json!(2);
         assert!(validate_schema(&schema).is_err());
+    }
+
+    #[test]
+    fn fixed_graphs_reject_a_cycle_hidden_by_legacy_save_milestones() {
+        let mut graph = json!({
+            "review":{"kind":"surface","outputs":["response","document"],"save":{"node":"save","port":"out"}},
+            "save":{"kind":"run","inputs":{"answer":{"node":"review","port":"response"}},"outputs":["out"]}
+        });
+        assert!(validate(graph.as_object().unwrap()).is_ok());
+        graph["save"]["operation"] = json!("finalize");
+        assert_eq!(
+            validate(graph.as_object().unwrap())
+                .unwrap_err()
+                .to_string(),
+            "Dependency cycle"
+        );
     }
 }

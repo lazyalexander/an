@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::Value;
 
-pub(super) fn bridge_artifact(
+pub(crate) fn bridge_artifact(
     db: &Connection,
     task: &str,
     t: &Value,

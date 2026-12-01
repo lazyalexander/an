@@ -46,7 +46,9 @@ pub(super) fn parse(reader: impl Read) -> Result<Layout> {
         let ty = e.header().entry_type();
         let size = e.size();
         ensure!(
-            paths.insert(path.clone(), (ty, size)).is_none(),
+            paths
+                .insert(path.clone(), (ty, size, e.header().mode().unwrap_or(0)))
+                .is_none(),
             "Duplicate spool path"
         );
         if ty.is_file() && path.starts_with("spool/code") {
@@ -95,16 +97,36 @@ pub(super) fn parse(reader: impl Read) -> Result<Layout> {
         result["skill"].is_string()
             && paths
                 .iter()
-                .any(|(p, (ty, size))| p.starts_with("spool/code")
+                .any(|(p, (ty, size, _))| p.starts_with("spool/code")
                     && p.components().count() > 2
                     && ty.is_file()
                     && *size > 0
                     && p.ancestors()
                         .skip(1)
                         .filter(|p| !p.as_os_str().is_empty())
-                        .all(|p| paths.get(p).is_some_and(|(t, _)| t.is_dir()))),
+                        .all(|p| paths.get(p).is_some_and(|(t, _, _)| t.is_dir()))),
         "Invalid spool layout"
     );
+    for op in result["manifest"]["operations"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+    {
+        let path = Path::new(op["entrypoint"].as_str().context("Missing entrypoint")?)
+            .strip_prefix("/")?;
+        ensure!(
+            paths
+                .get(path)
+                .is_some_and(|(ty, size, mode)| ty.is_file() && *size > 0 && mode & 0o111 != 0)
+                && path
+                    .ancestors()
+                    .skip(1)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .all(|p| paths.get(p).is_some_and(|(ty, _, _)| ty.is_dir())),
+            "Invalid packaged executable: {}",
+            path.display()
+        );
+    }
     for (id, panel) in result["manifest"]["panels"]
         .as_object()
         .into_iter()
@@ -116,7 +138,7 @@ pub(super) fn parse(reader: impl Read) -> Result<Layout> {
                 file.ancestors()
                     .skip(1)
                     .filter(|p| !p.as_os_str().is_empty())
-                    .all(|p| paths.get(p).is_some_and(|(ty, _)| ty.is_dir())),
+                    .all(|p| paths.get(p).is_some_and(|(ty, _, _)| ty.is_dir())),
                 "Invalid panel directory: {id}"
             );
             let bytes = crate::artifacts::bytes(&code[path])

@@ -14,6 +14,9 @@ pub(super) fn schedule(
         instances::dispatch_locked(db, task, "status", &json!({"run":attempt}), lock)?;
         let run = get(db, "run", &attempt)?;
         state["evidence"] = json!({"run":attempt,"spool":run["spool"],"argv":run["argv"],"work":run["work"],"code":run["image_code"],"code_omissions":run["code_omissions"],"input":run["input"],"outputs":run["outputs"],"exit_code":run["exit_code"],"started_at":run["started_at"],"exited_at":run["exited_at"],"log":attempt});
+        if let Some(audit) = run.get("audit_revision") {
+            state["evidence"]["audit"] = audit.clone();
+        }
         match field(&run, "status")? {
             "running" | "cancel_pending" => AttemptStatus::Running.write(state),
             "completed" | "awaiting_publication" | "delivered" => {
@@ -76,13 +79,13 @@ pub(super) fn schedule(
         sources: &node["inputs"],
         review_grant: node["review_grant"].as_str(),
     };
-    let result = instances::graph_run_locked(
-        db,
-        task,
-        &json!({"instance":instance["id"],"argv":node["argv"],"outputs":node["outputs"],"inputs":inputs,"input_requests":state["requests"]}),
-        &context,
-        lock,
-    )?;
+    let mut args = json!({"instance":instance["id"],"outputs":node["outputs"],"inputs":inputs,"input_requests":state["requests"]});
+    for key in ["argv", "operation", "parameters"] {
+        if let Some(value) = node.get(key) {
+            args[key] = value.clone();
+        }
+    }
+    let result = instances::graph_run_locked(db, task, &args, &context, lock)?;
     if let Some(request) = result["request_id"].as_str() {
         state["requests"][field(&result, "port")?] = json!(request);
         AttemptStatus::PermissionRequired.write(state);

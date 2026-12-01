@@ -251,12 +251,25 @@ impl WorkerRun<'_> {
         let mut budget = artifacts::OutputBudget::new(config.limit("run_output_bytes"));
         let names: Vec<String> = serde_json::from_value(self.run["outputs"].clone())?;
         let files = budget.declared(&directory.join("output"), &names)?;
+        let audit = if let Some(names) = self.run.get("audit_files") {
+            let names: Vec<String> = serde_json::from_value(names.clone())?;
+            if names.is_empty() {
+                None
+            } else {
+                Some(budget.declared(&directory.join("output"), &names)?)
+            }
+        } else {
+            None
+        };
         let work = if self.run["editable"] == true {
             Some(budget.snapshot(&directory.join("work"))?)
         } else {
             None
         };
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(files) = audit {
+            self.run["audit_revision"] = json!(revision(&tx, &files)?);
+        }
         if files == json!({}) {
             run::set_status(&mut self.run, RunStatus::Completed);
         } else {

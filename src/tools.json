@@ -6,7 +6,7 @@
   },
   {
     "name": "an_catalog",
-    "description": "Discover task inputs and admitted spool interfaces without starting containers. Compare input and output ports, then read an_skill for the selected spool commands and output filenames.",
+    "description": "Discover task inputs and admitted spool interfaces without starting containers. Inspect each v3 operation, its parameter choices, input ports, output filenames and audit files. Read an_skill for usage.",
     "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}
   },
   {
@@ -84,7 +84,7 @@
   },
   {
     "name": "an_run",
-    "description": "Run guest argv on a loaded instance. Supply its instance ID, or its loaded spool reference. Input is an input name or delivered run ID. Declare paths relative to /output. Returns run ID. For named ports supply inputs as a mapping of port to source. Retry a pending port using input_requests mapping that port to its approved request ID, retaining earlier IDs.",
+    "description": "Run an admitted operation with named parameters on a v3 instance, or guest argv on a legacy instance. Supply its instance ID, or its loaded spool reference. Input is an input name or delivered run ID. Declare paths relative to /output. Returns run ID. For named ports supply inputs as a mapping of port to source. Retry a pending port using input_requests mapping that port to its approved request ID, retaining earlier IDs.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -97,6 +97,8 @@
         "input": {
           "type": "string"
         },
+        "operation": {"type":"string"},
+        "parameters": {"type":"object","additionalProperties":{"type":"string"}},
         "argv": {
           "type": "array",
           "items": {
@@ -126,9 +128,7 @@
           }
         }
       },
-      "required": [
-        "argv"
-      ],
+      "required": [],
       "additionalProperties": false
     }
   },
@@ -232,6 +232,7 @@
       "type": "object",
       "properties": {
         "decision_receipt":{"type":"string"},
+        "mcp_results":{"type":"array","items":{"type":"object","properties":{"node":{"type":"string"},"attempt":{"type":"string"},"artifact":{"type":"string"}},"required":["node","attempt","artifact"],"additionalProperties":false},"description":"Complete a waiting mcp_result using its attempt ID and the artifact returned by its declared tool."},
         "base_revision": {
           "type": "integer"
         },
@@ -253,6 +254,7 @@
                 "type": "string",
                 "enum": [
                   "run",
+                  "mcp_result",
                   "expand",
                   "model",
                   "surface",
@@ -319,12 +321,15 @@
                 "type": "string",
                 "description": "Granted digest-pinned image for a run."
               },
+              "operation": {"type":"string","description":"Fixed v3 operation from the spool catalog."},
+              "parameters": {"type":"object","additionalProperties":{"type":"string"}},
               "argv": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 }
               },
+              "tool": {"type":"string","description":"Granted server/tool for an mcp_result node."},
               "panel": {
                 "type": "string",
                 "description": "Panel ID declared by the task-authorized spool. Bind inputs by declared name."

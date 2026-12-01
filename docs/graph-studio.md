@@ -161,3 +161,11 @@ Pause blocks new direct loads and runs, including implicit instance selection,
 while allowing running work to settle. Stop also cancels active direct runs.
 
 Controller task records contain live turn credentials in plaintext under a private same-user directory. Processes with access as that user can read them. Closing the task or ending its turn removes the active record. A credential-free marker permits access to the published task view. On macOS the runner watches registry writes and reconciles durable event cursors; idle tasks do not launch status subprocesses.
+
+## Headless operations and application MCP decisions
+
+For an an.spool/v3 image, a run selects an admitted operation and passes named parameters. A review can be declared up front as an `mcp_result` node. Its single candidate input names the sole output of a producing run. Its `tool` field names a granted artifact tool as server/tool. When the producer completes, the graph records a waiting attempt. The agent can close and reconnect to the task while the graph waits.
+
+Call the downstream tool through An with the producer run ID in `an_source` and the waiting attempt ID in `an_graph_attempt`. The application owns its GUI. On success submit a graph revision containing `nodes: []` and `mcp_results: [{"node":"review","attempt":"...","artifact":"artifact-..."}]`. Acceptance checks the attempt, tool grant and source run in the same transaction as the revision. A dependent run can bind the review node's `result` port. See the [Markdown workflow and run instructions](spool-images.md#fixed-headless-operations-in-anspoolv3).
+
+Every revision containing a fixed operation or an MCP result is checked for cycles at the submitted-node level, including save and continuation dependencies. The legacy response-before-save milestone applies to legacy-only graphs.

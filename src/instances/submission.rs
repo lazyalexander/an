@@ -50,19 +50,23 @@ pub(super) fn submit(
         let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM objects WHERE kind='run' AND json_extract(body,'$.task')=? AND json_extract(body,'$.spool')=? AND json_extract(body,'$.instance') IS NULL AND json_extract(body,'$.status') IN ('running','unknown','cancel_pending'))",[task,spool],|r|r.get(0))?;
         ensure!(!busy, "Unresolved legacy run owns editable spool");
     }
-    let argv: Vec<String> = serde_json::from_value(args["argv"].clone())?;
-    ensure!(
-        argv.first()
-            .is_some_and(|s| !s.is_empty() && !s.starts_with('-')),
-        "Expected a guest executable"
-    );
+    let (interface, argv) = crate::manifest::operations::resolve(manifest, args, editable)?;
+    if crate::manifest::operations::fixed(manifest) {
+        ensure!(
+            args["inputs"].is_object()
+                || interface["inputs"]
+                    .as_array()
+                    .is_some_and(|ports| ports.iter().all(|p| p["required"] == false)),
+            "Missing required named inputs"
+        );
+    }
     let outputs: Vec<String> =
         serde_json::from_value(args.get("outputs").cloned().unwrap_or(json!([])))?;
     for p in &outputs {
         artifacts::safe(p)?;
     }
     let named = args.get("inputs").filter(|v| !v.is_null());
-    let bindings = input_bindings(args, manifest)?;
+    let bindings = input_bindings(args, interface)?;
     let mut tickets = Vec::new();
     let mut retry_approvals = Vec::new();
     let mut decisions = Vec::new();
@@ -212,7 +216,10 @@ pub(super) fn submit(
                         approval,
                     )?,
                 }
-            } else if let Some(reference) = port.and_then(|name| graph_sources.get(name)) {
+            } else if let Some(reference) = port
+                .and_then(|name| graph_sources.get(name))
+                .filter(|_| !source.starts_with("artifact-") || t["inputs"].get(source).is_some())
+            {
                 let input = json!({"source":source,"revision":rev});
                 let binding = graph_bindings.get(source).unwrap_or(&input);
                 let route = crate::intent::graph_route(&tx, operation, reference, spool, binding)?;
@@ -259,6 +266,11 @@ pub(super) fn submit(
         .open(dir.join("lease"))?;
     lease.lock()?;
     let mut r = json!({"inputs":named,"id":id,"instance":i["id"],"task":task,"spool":spool,"work":t["work"][spool],"argv":argv,"input":inp,"source":args["input"],"outputs":outputs,"editable":editable,"status":RunStatus::Running,"input_stamp":input_stamp});
+    if crate::manifest::operations::fixed(manifest) {
+        r["operation"] = args["operation"].clone();
+        r["parameters"] = args["parameters"].clone();
+        r["audit_files"] = interface["audit"].clone();
+    }
     for (key, record) in &tickets {
         let mut used = record.clone();
         used["used"] = json!(id);

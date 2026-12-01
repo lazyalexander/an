@@ -105,3 +105,17 @@ fn preserves_admission_digests_and_omitted_files() -> anyhow::Result<()> {
     assert_eq!(parsed.code, json!({}));
     Ok(())
 }
+
+#[test]
+fn fixed_operations_require_a_packaged_executable() {
+    let manifest = b"schema: an.spool/v3\nname: fixed\nsummary: Test\noperations:\n  run:\n    summary: Run\n    entrypoint: /spool/code/main\n    inputs: []\n    outputs: []\n    audit: []\n    parameters: []\n";
+    assert!(inspect("spool/spool.yaml", Some((EntryType::Regular, manifest))).is_ok());
+    let absent = String::from_utf8_lossy(manifest).replace("code/main", "code/missing");
+    assert!(inspect(
+        "spool/spool.yaml",
+        Some((EntryType::Regular, absent.as_bytes()))
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("Invalid packaged executable"));
+}

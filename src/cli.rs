@@ -103,6 +103,10 @@ enum Core {
         outputs: Vec<String>,
         #[arg(long)]
         request_id: Option<String>,
+        #[arg(long, conflicts_with = "argv")]
+        operation: Option<String>,
+        #[arg(long, requires = "operation", value_parser = parse_json)]
+        parameters: Option<Value>,
         #[arg(trailing_var_arg = true)]
         argv: Vec<String>,
     },
@@ -224,12 +228,21 @@ pub(crate) fn run() -> Result<()> {
             input_requests,
             outputs,
             request_id,
+            operation,
+            parameters,
             argv,
-        } => call(
-            target,
-            &op,
-            json!({"spool":spool,"instance":instance,"input":input,"inputs":inputs,"input_requests":input_requests,"outputs":outputs,"request_id":request_id,"argv":argv}),
-        ),
+        } => {
+            let mut args = json!({"spool":spool,"instance":instance,"input":input,"inputs":inputs,"input_requests":input_requests,"outputs":outputs,"request_id":request_id});
+            if let Some(op) = operation {
+                args["operation"] = json!(op);
+                if let Some(params) = parameters {
+                    args["parameters"] = params;
+                }
+            } else {
+                args["argv"] = json!(argv);
+            }
+            call(target, &op, args)
+        }
         Core::Cancel(r) | Core::Publish(r) | Core::Status(r) | Core::Log(r) => call(
             r.target,
             &op,
