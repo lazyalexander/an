@@ -18,9 +18,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{process::Command, time::timeout};
+use tokio::{
+    process::Command,
+    time::{sleep_until, timeout, Instant},
+};
 #[derive(Parser)]
 struct Cli {
     #[command(subcommand)]
@@ -105,6 +108,21 @@ impl Gateway {
                 && get(db, "server", &r.server)?["revision"] == r.revision,
         )
     }
+    async fn wait_graph(&self, args: &Value) -> Result<Value> {
+        let seconds = args["timeout_seconds"].as_u64().unwrap_or(60).min(300);
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let snapshot = {
+                let _binding = self.binding_guard()?;
+                crate::graph::dispatch(&self.task, "graph_wait", args)?
+            };
+            let now = Instant::now();
+            if snapshot["reason"] != "timeout" || now >= deadline {
+                return Ok(snapshot);
+            }
+            sleep_until(deadline.min(now + Duration::from_millis(250))).await;
+        }
+    }
     async fn invoke(&self, request: CallToolRequestParams) -> Result<CallToolResult> {
         let _binding = self.binding_guard()?;
         let name = request.name.as_ref();
@@ -130,7 +148,10 @@ impl Gateway {
         if let Some(tool) = self.builtins.get(name) {
             validate_builtin(&tool.input_schema, &args)?;
             let op = &name[3..];
-            let mut value = if matches!(op, "graph_submit" | "graph_state" | "graph_say") {
+            let mut value = if op == "graph_wait" {
+                drop(_binding);
+                self.wait_graph(&args).await?
+            } else if matches!(op, "graph_submit" | "graph_state" | "graph_say") {
                 crate::graph::dispatch(&self.task, op, &args)?
             } else if op == "catalog" {
                 let mut db = connect()?;

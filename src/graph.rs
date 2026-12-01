@@ -16,6 +16,7 @@ mod scheduler;
 mod sources;
 mod surfaces;
 mod view;
+mod wait;
 pub(crate) use sources::lineage;
 mod validation;
 
@@ -54,9 +55,14 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     permission::current(&tx, task)?;
     let mut graph = find(&tx, "graph", task)?
         .unwrap_or(json!({"revision":0,"nodes":{},"activity":{},"events":[]}));
-    if op == "graph_state" {
+    if matches!(op, "graph_state" | "graph_wait") {
         tx.commit()?;
         advance(&mut db, task, &mut graph, &lock)?;
+        if op == "graph_wait" {
+            let tx = db.transaction()?;
+            permission::current(&tx, task)?;
+            return wait::snapshot(&tx, task, &graph, args["after"].as_u64().unwrap_or(0));
+        }
         let after = args["after"].as_u64().unwrap_or(0);
         graph["cursor"] = json!(graph["events"].as_array().unwrap().len());
         graph["events"]

@@ -2082,3 +2082,77 @@ fn invalid_cleanup_target_preserves_durable_attempt_and_events() {
         }
     }
 }
+
+#[test]
+fn graph_wait_reports_live_task_transitions_and_delivery_files() -> anyhow::Result<()> {
+    use rmcp::{model::CallToolRequestParams, transport::TokioChildProcess, ServiceExt};
+    use std::time::{Duration, Instant};
+
+    let f = Fixture::graph_task();
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_an"));
+        cmd.args(["mcp", "--task", "task"])
+            .env("AN_HOME", &f.root)
+            .env("AN_TURN", f.turn.as_ref().unwrap());
+        let peer = ().serve(TokioChildProcess::new(cmd)?).await?;
+        let wait = async |args: Value| {
+            let request = CallToolRequestParams::new("an_graph_wait")
+                .with_arguments(args.as_object().unwrap().clone());
+            let response = peer.call_tool(request).await?;
+            let text = &response.content[0].as_text().unwrap().text;
+            anyhow::ensure!(response.is_error != Some(true), "{text}");
+            Ok::<Value, anyhow::Error>(serde_json::from_str(text)?)
+        };
+        let start = Instant::now();
+        assert_eq!(wait(json!({"timeout_seconds":1})).await?,
+                   json!({"reason":"timeout","cursor":0,"revision":0}));
+        assert!(start.elapsed() >= Duration::from_secs(1));
+
+        let submission = json!({"base_revision":0,"idempotency_key":"review","nodes":[Fixture::surface("review")]});
+        let mut invalid = submission.clone();
+        let scope = f.propose(json!({"turn_scope":[{
+            "operation":"preview","origin":"task-input:package","source":{"input":"package"},"destination":"studio"
+        }]}));
+        assert_eq!(wait(json!({"timeout_seconds":0})).await?["reason"], "awaiting_permission");
+        invalid["decision_receipt"] = json!(scope);
+        f.decide_intent(&scope, json!(["allow"]));
+        let error = f.graph("submit", invalid).unwrap_err();
+        assert!(error.contains("Expected an accepted decision in this task"));
+        assert!(error.contains("Omit decision_receipt"));
+
+        let (waiting, ()) = tokio::join!(
+            wait(json!({"timeout_seconds":5})),
+            async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                f.graph("submit", submission).unwrap();
+            }
+        );
+        let waiting = waiting?;
+        assert_eq!(waiting["reason"], "awaiting_person");
+        assert_eq!(waiting["node"], "review");
+        assert_eq!(waiting["revision"], 1);
+
+        f.graph("submit", json!({"base_revision":1,"idempotency_key":"publish","nodes":[
+            {"kind":"delivery","id":"publish","inputs":{"result":{"input":"package"}},"outputs":[]}
+        ]})).unwrap();
+        f.decide_graph("once");
+        let published = wait(json!({"after":waiting["cursor"],"timeout_seconds":0})).await?;
+        assert_eq!(published["reason"], "completed");
+        assert_eq!(published["deliveries"][0]["files"], json!(["result/spool/code/panels/test.html"]));
+        assert!(published["deliveries"][0]["id"].is_string());
+        let again = wait(json!({"after":published["cursor"],"timeout_seconds":0})).await?;
+        assert_eq!(again["reason"], "awaiting_person");
+
+        let request = f.graph("view", json!({})).unwrap()["activity"]["review"]["id"].clone();
+        let panel = json!({"node":"review","request":request});
+        f.graph("viewed", panel.clone()).unwrap();
+        let mut answer = panel;
+        answer["value"] = json!({"choice":"A"});
+        f.graph("respond", answer).unwrap();
+        let done = wait(json!({"after":published["cursor"],"timeout_seconds":0})).await?;
+        assert_eq!(done["reason"], "completed");
+        assert_eq!(done["deliveries"], published["deliveries"]);
+        peer.cancel().await?;
+        Ok(())
+    })
+}

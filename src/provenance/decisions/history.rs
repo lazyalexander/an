@@ -153,7 +153,7 @@ pub fn require_accepted(db: &Connection, task: &str, id: &str) -> Result<()> {
         params![id, task],
         |r| r.get(0),
     )?;
-    ensure!(valid, "Expected an accepted decision in this task");
+    ensure!(valid, "Expected an accepted decision in this task. Omit decision_receipt for an ordinary graph submission, including after an_scope_propose approval. To link a provenance decision, first obtain its receipt ID from an authorized an_provenance decide action with choice accept.");
     Ok(())
 }
 

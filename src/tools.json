@@ -231,7 +231,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "decision_receipt":{"type":"string"},
+        "decision_receipt":{"type":"string","description":"Optional ID of an accepted provenance decision that caused this submission. Omit for ordinary turn-scope approval."},
         "mcp_results":{"type":"array","items":{"type":"object","properties":{"node":{"type":"string"},"attempt":{"type":"string"},"artifact":{"type":"string"}},"required":["node","attempt","artifact"],"additionalProperties":false},"description":"Complete a waiting mcp_result using its attempt ID and the artifact returned by its declared tool."},
         "base_revision": {
           "type": "integer"
@@ -383,6 +383,19 @@
         "idempotency_key",
         "nodes"
       ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "an_graph_wait",
+    "description": "Prefer this to polling an_graph_state. Wait for completion, publication, failure, or human action. Completed results include delivery IDs and file names.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "after": {"type": "integer", "minimum": 0, "description": "Graph event cursor for new publications. Current blockers and a finished graph always return immediately."},
+        "timeout_seconds": {"type": "integer", "minimum": 0, "default": 60, "description": "Total wait budget, capped at 300 seconds. Zero checks once."}
+      },
+      "required": [],
       "additionalProperties": false
     }
   },

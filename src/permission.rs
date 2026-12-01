@@ -126,6 +126,19 @@ fn policy_context(db: &Connection, task: &str, turn: String) -> Result<(String, 
         .unwrap_or(json!({"revision":"legacy","default":"ask","effects":[]}));
     Ok((turn, flows, host))
 }
+pub(crate) fn pending(db: &Connection, task: &str) -> Result<Vec<Value>> {
+    let rev = stamp(db, task)?;
+    let mut stmt=db.prepare("SELECT body FROM objects WHERE kind='request' AND json_extract(body,'$.turn')=? AND json_extract(body,'$.state')='pending' ORDER BY rowid")?;
+    let mut rows = stmt.query([rev[0].as_str().context("Missing turn")?])?;
+    let mut items = vec![];
+    while let Some(row) = rows.next()? {
+        let r: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if r["revisions"] == rev {
+            items.push(r);
+        }
+    }
+    Ok(items)
+}
 pub fn stamp(db: &Connection, task: &str) -> Result<Value> {
     let (turn, flows, host) = context(db, task)?;
     Ok(json!([turn, flows["revision"], host["revision"]]))
@@ -278,19 +291,7 @@ fn apply(
                 json!({"closed":true})
             }
             Action::Policy => json!(set_host(&tx, &turn, read_policy()?)?),
-            Action::Pending => {
-                let rev = stamp(&tx, &task)?;
-                let mut stmt=tx.prepare("SELECT body FROM objects WHERE kind='request' AND json_extract(body,'$.turn')=? AND json_extract(body,'$.state')='pending' ORDER BY rowid")?;
-                let mut rows = stmt.query([turn])?;
-                let mut items = vec![];
-                while let Some(row) = rows.next()? {
-                    let r: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
-                    if r["revisions"] == rev {
-                        items.push(r);
-                    }
-                }
-                json!(items)
-            }
+            Action::Pending => json!(pending(&tx, &task)?),
             Action::Preview => {
                 let id = request_id.context("Expected request id")?;
                 let r = get(&tx, "request", &id)?;
