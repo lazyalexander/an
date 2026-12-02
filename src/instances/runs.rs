@@ -10,6 +10,27 @@ use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 
+/// Called in the instruction transaction under the worker's task lock.
+pub(crate) fn retire_unadmitted(
+    db: &Connection,
+    task: &str,
+    id: &str,
+    mut r: Value,
+) -> Result<bool> {
+    ensure!(r["task"] == task, "Run outside task");
+    if r["capacity_managed"] != true || !capacity::release_waiting(db, id)? {
+        return Ok(false);
+    }
+    let mut i = get(db, "instance", string(&r, "instance")?)?;
+    if i["active"] == id {
+        instance::clear_active(&mut i);
+        save(db, "instance", &i)?;
+    }
+    run::set_status(&mut r, RunStatus::Cancelled);
+    save(db, "run", &r)?;
+    Ok(true)
+}
+
 pub(super) fn publish(
     db: &mut Connection,
     task: &str,

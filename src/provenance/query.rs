@@ -237,7 +237,7 @@ fn describe(db: &Connection, actor: &Actor, endpoint: &BlockRef) -> Result<Value
             if decision["task"] == actor.task {
                 item["triggered"] = changes(
                     db,
-                    &actor.task,
+                    actor,
                     decision["id"].as_str().context("Missing receipt")?,
                 )?;
                 item["decision"] = decision;
@@ -276,18 +276,27 @@ fn describe(db: &Connection, actor: &Actor, endpoint: &BlockRef) -> Result<Value
     Ok(item)
 }
 
-fn changes(db: &Connection, task: &str, receipt: &str) -> Result<Value> {
+fn changes(db: &Connection, actor: &Actor, receipt: &str) -> Result<Value> {
     let mut stmt=db.prepare(
         "SELECT cursor,revision,event FROM pv_point WHERE task=? AND
         coalesce(json_extract(event,'$.decision_receipt'),json_extract(event,'$.data.decision_receipt'))=? ORDER BY cursor"
     )?;
-    let mut rows = stmt.query(params![task, receipt])?;
+    let mut rows = stmt.query(params![actor.task, receipt])?;
     let mut changes = Vec::new();
     while let Some(row) = rows.next()? {
+        let event: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        if !crate::graph::stored_event_visible(
+            db,
+            &actor.task,
+            &event,
+            &actor.graph_authority(db)?,
+        )? {
+            continue;
+        }
         changes.push(json!({
             "cursor":row.get::<_,u64>(0)?,
             "revision":row.get::<_,u64>(1)?,
-            "event":serde_json::from_str::<Value>(&row.get::<_,String>(2)?)?
+            "event":event
         }));
     }
     Ok(json!(changes))

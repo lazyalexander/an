@@ -16,7 +16,7 @@ from provenance_host import ROOT
 
 sys.path.insert(0, str(ROOT))
 from examples.release import trial
-from agent_trial import service_permissions
+from agent_trial import service_permissions, service_plan_review, summarize
 
 
 class Page(HTMLParser):
@@ -38,6 +38,86 @@ class Page(HTMLParser):
 
 
 class ReleaseSpools(unittest.TestCase):
+    def test_failed_wait_cannot_acknowledge_trial_followup(self):
+        reply = {"reason": "instruction_received", "instruction_cursor": 2}
+        result = {"content": [{"text": json.dumps(reply)}]}
+        item = {"id": "wait", "type": "mcp_tool_call", "server": "an", "tool": "an_graph_wait", "result": result}
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events"
+            for failed in (True, False):
+                result["isError"] = failed
+                events.write_text(json.dumps({"type": "item.completed", "item": item}))
+                report = dict(followup_cursor=2, checks={"followup_received_via_wait": False}, tool_errors=[])
+                summarize(events, report)
+                self.assertEqual(report["checks"]["followup_received_via_wait"], not failed)
+
+    def test_trial_requires_wait_completion_before_matching_proposal_starts(self):
+        cursor = 12
+
+        def event(kind, tool, **fields):
+            item = dict(id=tool, server="an", type="mcp_tool_call", tool=tool, **fields)
+            return json.dumps(dict(type="item." + kind, item=item))
+
+        def result(value):
+            return {"content": [{"text": json.dumps(value)}]}
+
+        wait = event("completed", "an_graph_wait", result=result({
+            "reason": "instruction_received", "instruction_cursor": cursor}))
+        start = event("started", "an_plan_propose", arguments={"instruction_cursor": cursor})
+        done = event("completed", "an_plan_propose", result=result({
+            "plan_revision": 3, "instruction_cursor": cursor, "instruction_cursor_explicit": True}))
+        cases = [
+            ([wait, start, done], True),
+            ([start, done, wait], False),
+            ([start, wait, done], False),
+            ([wait, event("started", "an_plan_propose", arguments={"instruction_cursor": 9}), done], False),
+            ([wait, start, event("completed", "an_plan_propose", status="failed")], False),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events"
+            for lines, expected in cases:
+                with self.subTest(lines=lines):
+                    events.write_text("\n".join(lines))
+                    checks = dict(followup_received_via_wait=False, followup_plan_proposed=True,
+                                  followup_proposed_after_wait=False)
+                    summarize(events, dict(followup_cursor=cursor, checks=checks, tool_errors=[]))
+                    self.assertIs(checks["followup_proposed_after_wait"], expected)
+
+    def test_post_wait_proposal_rejects_replayed_key_or_revision(self):
+        def proposal(phase, call, key, revision):
+            item = dict(id=call, type="mcp_tool_call", server="an", tool="an_plan_propose",
+                        arguments=dict(instruction_cursor=2, idempotency_key=key))
+            if phase == "completed":
+                receipt = dict(plan_revision=revision, instruction_cursor=2, instruction_cursor_explicit=True)
+                item["result"] = {"content": [{"text": json.dumps(receipt)}]}
+            return json.dumps(dict(type="item." + phase, item=item))
+
+        wait = json.dumps(dict(type="item.completed", item=dict(
+            id="wait", type="mcp_tool_call", server="an", tool="an_graph_wait",
+            result={"content": [{"text": json.dumps(dict(reason="instruction_received", instruction_cursor=2))}]})))
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events"
+            for key, revision, expected in [("first", 4, False), ("new", 3, False), ("new", 4, True)]:
+                for late_completion in [False, True]:
+                    with self.subTest(key=key, revision=revision, late=late_completion):
+                        lines = [proposal("started", "early", "first", 3), wait,
+                                 proposal("started", "later", key, revision),
+                                 proposal("completed", "later", key, revision)]
+                        lines.insert(len(lines) if late_completion else 1, proposal("completed", "early", "first", 3))
+                        events.write_text("\n".join(lines))
+                        checks = dict(followup_received_via_wait=False, followup_proposed_after_wait=False)
+                        summarize(events, dict(followup_cursor=2, checks=checks, tool_errors=[]))
+                        self.assertEqual(checks["followup_proposed_after_wait"], expected)
+
+    def test_trial_requires_explicit_followup_proposal(self):
+        host = Mock()
+        plan = dict(plan_id="draft", plan_revision=1, digest="digest", cursor=3, instruction_cursor=2)
+        report = dict(plan_revisions=[], followup_cursor=2, checks={"followup_plan_proposed": False})
+        for explicit in (False, True):
+            host.call.return_value = {**plan, "instruction_cursor_explicit": explicit}
+            service_plan_review(host, report)
+            self.assertEqual(report["checks"]["followup_plan_proposed"], explicit)
+
     def test_publication_requires_the_confirmed_page_revision(self):
         host = Mock()
         card = {"status": "pending", "id": "intent", "routes": [

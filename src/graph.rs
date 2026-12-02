@@ -7,16 +7,22 @@ pub(crate) use bridge::check_call as check_bridge_call;
 mod confirmation;
 mod control;
 mod deliveries;
+mod evidence;
 mod host;
 mod instructions;
 pub mod model;
 pub(crate) mod plan;
+mod projections;
 mod reference;
 pub(crate) use reference::ArtifactRef;
 mod scheduler;
 mod sources;
 mod surfaces;
 mod view;
+pub(crate) use view::{
+    instruction_visible, project_activity, project_definition, stored_event_visible,
+    visible_definitions,
+};
 mod wait;
 pub(crate) use sources::lineage;
 mod validation;
@@ -66,13 +72,29 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
         }
         let after = args["after"].as_u64().unwrap_or(0);
         graph["cursor"] = json!(graph["events"].as_array().unwrap().len());
-        graph["events"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|e| e["cursor"].as_u64().unwrap() > after);
-        permission::current(&db, task)?;
-        graph["model_calls"] = json!(model::history(&db, task)?);
-        graph["turn_scopes"] = json!(crate::intent::scope_summary(&db, task)?);
+        let tx = db.transaction()?;
+        let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
+        if permission::controller(&tx, task).is_ok() {
+            // Control survives rotation. The stopped event's payload keeps its producer stamp.
+            graph["stop_cursor"] = graph["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|e| e["actor"] == "user" && e["kind"] == "stopped")
+                .map_or(json!(0), |e| e["cursor"].clone());
+        }
+        graph["authority"] = json!(authority);
+        view::project_graph(&tx, task, &mut graph, &authority, after)?;
+        if graph["plan"].is_object()
+            && !plan::visible_revision(&tx, task, &graph["plan"], &authority)?
+        {
+            graph["plan"] = plan::withheld_revision(&graph["plan"]);
+        }
+        graph["plan_review_required"] =
+            json!(get(&tx, "task", task)?["plan_review_required"] == true);
+        graph["model_calls"] = json!(model::history(&tx, task, &authority)?);
+        graph["turn_scopes"] = json!(crate::intent::scope_summary(&tx, task)?);
         return Ok(graph);
     }
     if op == "graph_say" {
@@ -162,7 +184,10 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     let rev = graph["revision"].as_u64().unwrap();
     let events = graph["events"].as_array_mut().unwrap();
     let cursor = events.len() + 1;
-    let mut submission = json!({"cursor":cursor,"time_ms":now_ms(),"actor":"agent","kind":"submitted","revision":rev,"retry":args["retry"],"supersede":args["supersede"],"nodes":additions.iter().map(|n|&n["id"]).collect::<Vec<_>>()});
+    let mut submission = json!({"cursor":cursor,"time_ms":now_ms(),"actor":"agent","kind":"submitted","data":{"authority":evidence::digest(&permission::stamp(&tx, task)? )},"revision":rev,"retry":args["retry"],"supersede":args["supersede"],"nodes":additions.iter().map(|n|&n["id"]).collect::<Vec<_>>()});
+    if record["plan_review_required"] == true {
+        submission["plan_revision"] = args["plan_revision"].clone();
+    }
     if let Some(cursor) = instruction_cursor {
         submission["instruction_cursor"] = cursor.clone();
     }
@@ -220,7 +245,7 @@ pub(crate) fn intent_decided(db: &Connection, task: &str, card: &Value) -> Resul
         "user",
         "intent_decided",
         task,
-        json!({"intent":card["id"],"instruction_cursor":cursor,"decisions":card["decisions"]}),
+        json!({"intent":card["id"],"authority":evidence::digest(&card["stamp"]),"instruction_cursor":cursor,"decisions":card["decisions"]}),
     );
     put(db, "graph", task, &graph)
 }
@@ -252,6 +277,31 @@ fn say(tx: &Connection, task: &str, graph: &mut Value, args: &Value) -> Result<V
         matches!(purpose, "progress" | "question" | "result"),
         "Unknown message purpose {purpose}"
     );
+    let events = graph["events"].as_array().context("Invalid graph events")?;
+    let authority = hash(canonical(&permission::stamp(tx, task)?).as_bytes());
+    if let Some(cursor) = args.get("delivery_cursor") {
+        ensure!(
+            purpose == "result"
+                && view::delivery_visible(
+                    tx,
+                    task,
+                    view::event_at(events, cursor).unwrap_or(&Value::Null),
+                    &authority
+                )?,
+            "Expected a delivered event cursor for a result"
+        );
+    }
+    let reply_to = match args.get("reply_to") {
+        None | Some(Value::Null) => Value::Null,
+        Some(cursor) => {
+            ensure!(
+                view::event_at(events, cursor)
+                    .is_some_and(|e| view::instruction_visible(e, &authority)),
+                "reply_to must name a current instruction"
+            );
+            cursor.clone()
+        }
+    };
     let key = canonical(&json!([task, "say", field(args, "idempotency_key")?]));
     if let Some(prior) = find(tx, "graph_message", &key)? {
         ensure!(
@@ -260,28 +310,13 @@ fn say(tx: &Connection, task: &str, graph: &mut Value, args: &Value) -> Result<V
         );
         return Ok(prior["receipt"].clone());
     }
-    let events = graph["events"].as_array().context("Invalid graph events")?;
-    let reply_to = match args.get("reply_to") {
-        None | Some(Value::Null) => Value::Null,
-        Some(cursor) => {
-            let cursor = cursor.as_u64().context("Expected an instruction cursor")?;
-            ensure!(
-                events
-                    .iter()
-                    .any(|e| e["cursor"] == cursor && e["kind"] == "instruction"),
-                "reply_to must name an instruction"
-            );
-            json!(cursor)
-        }
-    };
     let revision = graph["revision"].clone();
-    let authority = hash(canonical(&permission::stamp(tx, task)?).as_bytes());
     event(
         graph,
         "agent",
         "message",
         task,
-        json!({"text":text,"purpose":purpose,"reply_to":reply_to,"revision":revision,"authority":authority}),
+        json!({"text":text,"purpose":purpose,"delivery_cursor":args["delivery_cursor"],"reply_to":reply_to,"revision":revision,"authority":authority}),
     );
     put(tx, "graph", task, graph)?;
     let receipt =

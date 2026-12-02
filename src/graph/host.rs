@@ -31,6 +31,7 @@ pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
         "deliveries" => deliveries::list(&tx, task, &t),
         "requests" => view::requests(&tx, task, &graph),
         "sources" | "evidence" => sources::read(tx, task, &t, graph, action, args),
+        "catalog" | "conversation" => super::projections::read(&tx, task, &graph, action, args),
         "instruct" => {
             let result = super::instructions::instruct(&tx, task, &t, &mut graph, args)?;
             tx.commit()?;

@@ -1,4 +1,4 @@
-use super::{event, field, response_valid, validation, wake};
+use super::{evidence, field, response_valid, validation, view, wake};
 use crate::store::{canonical, find, get, hash, put, revision};
 use crate::{artifacts, permission};
 use anyhow::{ensure, Context, Result};
@@ -64,9 +64,6 @@ pub(super) fn handle(
 ) -> Result<Value> {
     let id = field(args, "node")?;
     let node = graph["nodes"].get(id).context("Unknown node")?.clone();
-    if node.get("confirm_delivery").is_some() {
-        permission::controller(&tx, task)?;
-    }
     let mut state = graph["activity"][id].clone();
     ensure!(
         state["id"] == args["request"]
@@ -75,6 +72,14 @@ pub(super) fn handle(
             && node["kind"] == "surface",
         "Stale surface"
     );
+    if node.get("confirm_delivery").is_some() {
+        permission::controller(&tx, task)?;
+        let events = graph["events"].as_array().context("Missing graph events")?;
+        ensure!(
+            view::visible_definitions(&tx, task, events, field(&state, "authority")?)?.contains(id),
+            "Submit a new confirmation under the current authority"
+        );
+    }
     let request = field(&state, "id")?.to_owned();
     if let Some(panel) = node["package"].get("declaration") {
         crate::panels::schema(panel).context("This build cannot handle the stored decision")?;
@@ -101,7 +106,7 @@ pub(super) fn handle(
         if state["seen"] != true {
             state["seen"] = json!(true);
             graph["activity"][id] = state.clone();
-            event(
+            evidence::activity_event(
                 &mut graph,
                 "user",
                 "viewed",
@@ -161,7 +166,7 @@ pub(super) fn handle(
         if let Some(receipts) = state.get("confirmations") {
             detail["confirmations"] = receipts.clone();
         }
-        event(&mut graph, "user", "responded", id, detail);
+        evidence::activity_event(&mut graph, "user", "responded", id, detail);
         put(&tx, "graph", task, &graph)?;
     } else {
         anyhow::bail!("Unknown graph host action")

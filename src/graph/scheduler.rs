@@ -40,6 +40,44 @@ fn bindings(db: &Connection, task: &str, graph: &Value, node: &Value) -> Result<
     Ok(Some(result))
 }
 
+/// Finish the checkpoint of a publication that committed before a scheduler
+/// exit. Its event must precede a new instruction, even on a paused graph.
+pub(super) fn recover_deliveries(db: &Connection, task: &str, graph: &mut Value) -> Result<()> {
+    let mut recovered = Vec::new();
+    for (id, activity) in graph["activity"]
+        .as_object()
+        .context("Missing graph activity")?
+    {
+        if graph["nodes"][id]["kind"] != "delivery"
+            || !matches!(
+                AttemptStatus::of(activity),
+                AttemptStatus::Queued | AttemptStatus::PermissionRequired
+            )
+        {
+            continue;
+        }
+        if let Some(done) = evidence::ready(db, task, field(activity, "id")?)? {
+            ensure!(
+                done["status"] == "done" && done["delivery"] == activity["id"],
+                "Invalid committed delivery"
+            );
+            recovered.push((id.clone(), done));
+        }
+    }
+    for (id, done) in recovered {
+        graph["activity"][&id] = done.clone();
+        evidence::activity_event(graph, "host", "done", &id, done);
+        put(db, "graph", task, graph)?;
+    }
+    Ok(())
+}
+
+pub(super) fn save_dependencies(node: &Value) -> impl Iterator<Item = &str> {
+    [node["save"]["node"].as_str(), node["continuation"].as_str()]
+        .into_iter()
+        .flatten()
+}
+
 pub(crate) fn paused(graph: &Value) -> bool {
     graph["control"] == "paused"
 }
@@ -79,29 +117,38 @@ pub(super) fn advance(
             if state["status"] == "saving" {
                 let saver = field(&node["save"], "node")?;
                 let run = &graph["activity"][saver];
-                let continuation_superseded = node["continuation"]
-                    .as_str()
-                    .is_some_and(|id| graph["activity"][id]["status"] == "superseded");
-                if run["status"] == "superseded" || continuation_superseded {
+                if save_dependencies(node).any(|id| graph["activity"][id]["status"] == "superseded")
+                {
                     AttemptStatus::Superseded.write(&mut state);
                     graph["activity"][id] = state;
-                    event(graph, "host", "superseded", id, json!({"save_node":saver}));
-                    put(db, "graph", task, graph)?;
-                } else if run["status"] == "done" {
-                    let saved = run["outputs"]
-                        .get(field(&node["save"], "port")?)
-                        .context("Missing saved version")?
-                        .clone();
-                    state["outputs"]["document"] = saved.clone();
-                    AttemptStatus::Done.write(&mut state);
-                    graph["activity"][id] = state.clone();
-                    event(
+                    evidence::activity_event(
                         graph,
                         "host",
-                        "saved",
+                        "superseded",
                         id,
-                        json!({"request":state["id"],"run":saved["run"],"revision":saved["revision"]}),
+                        json!({"save_node":saver}),
                     );
+                    put(db, "graph", task, graph)?;
+                } else if run["status"] == "done" {
+                    let (kind, data) = if state["authority"].is_string()
+                        && state["authority"] == run["authority"]
+                    {
+                        let saved = run["outputs"]
+                            .get(field(&node["save"], "port")?)
+                            .context("Missing saved version")?;
+                        state["outputs"]["document"] = saved.clone();
+                        AttemptStatus::Done.write(&mut state);
+                        (
+                            "saved",
+                            json!({"request":state["id"],"run":saved["run"],"revision":saved["revision"]}),
+                        )
+                    } else {
+                        AttemptStatus::Failed.write(&mut state);
+                        state["error"] = json!("Document save authority changed");
+                        ("failed", state.clone())
+                    };
+                    graph["activity"][id] = state;
+                    evidence::activity_event(graph, "host", kind, id, data);
                     put(db, "graph", task, graph)?;
                     finished = true;
                 }
@@ -133,15 +180,12 @@ pub(super) fn advance(
                 if !AttemptStatus::of(&state).can_advance(paused(graph)) {
                     continue;
                 }
-                let Some(bound) = bindings(db, task, graph, node)? else {
-                    continue;
-                };
                 permission::current(db, task)?;
                 state
                     .as_object_mut()
                     .context("Invalid activity")?
                     .remove("waiting_reason");
-                if let Err(error) = step(db, task, graph, node, &bound, &mut state, lock) {
+                if let Err(error) = step(db, task, graph, node, &mut state, lock) {
                     if permission::current(db, task).is_err() {
                         return Ok(());
                     }
@@ -196,13 +240,25 @@ pub(super) fn advance(
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 if state["status"] == "authorization_expired" {
                     graph["activity"][id] = state.clone();
-                    event(graph, "host", "authorization_expired", id, state.clone());
+                    evidence::activity_event(
+                        graph,
+                        "host",
+                        "authorization_expired",
+                        id,
+                        state.clone(),
+                    );
                     put(&tx, "graph", task, graph)?;
                     state = attempt::next(&state)?;
                     finished = true;
                 }
                 graph["activity"][id] = state.clone();
-                event(graph, "host", field(&state, "status")?, id, state.clone());
+                evidence::activity_event(
+                    graph,
+                    "host",
+                    field(&state, "status")?,
+                    id,
+                    state.clone(),
+                );
                 put(&tx, "graph", task, graph)?;
                 tx.commit()?;
             }
@@ -219,38 +275,48 @@ fn step(
     task: &str,
     graph: &mut Value,
     node: &Value,
-    bound: &Value,
     state: &mut Value,
     lock: &File,
 ) -> Result<()> {
+    let attempt = field(state, "id")?.to_owned();
+    if let Some(saved) = evidence::ready(db, task, &attempt)? {
+        *state = saved;
+        return Ok(());
+    }
+    let revisions = permission::stamp(db, task)?;
+    let stamp = evidence::digest(&revisions);
+    if matches!(node["kind"].as_str(), Some("run" | "expand")) {
+        if let Some(run) = find(db, "run", &attempt)? {
+            return run::observe(db, task, node, state, &run, &stamp, lock);
+        }
+    }
+    if node["kind"] == "model" {
+        if let Some(call) = find(db, "model_call", &attempt)? {
+            return model::observe(db, state, call, &stamp, paused(graph));
+        }
+    }
+    let Some(bound) = bindings(db, task, graph, node)? else {
+        return Ok(());
+    };
+    evidence::begin(state, &stamp);
+    let bound = &bound;
     if let Some(guard) = node.get("await_decision") {
         let Some(receipt) = crate::provenance::continuation::accepted(db, guard)? else {
-            state["bindings"] = bound.clone();
             state["waiting_reason"] = json!({"reason":"decision"});
             return Ok(());
         };
         state["decision_receipt"] = json!(receipt);
     }
-    if let Some(saved) = find(db, "graph_ready", field(state, "id")?)? {
-        *state = saved;
-        return Ok(());
-    }
-    let stamp = json!(hash(canonical(&permission::stamp(db, task)?).as_bytes()));
-    if node["kind"] == "expand"
-        && state["authority"] != stamp
-        && find(db, "run", field(state, "id")?)?.is_some()
-    {
-        anyhow::bail!("Driver authority changed before acceptance");
-    }
     if node["kind"] == "model" {
-        return super::model::schedule(db, task, node, bound, state, &stamp, paused(graph));
+        return model::schedule(db, task, node, bound, state, &stamp, paused(graph));
     }
-    if state["authority"] != stamp {
-        state["requests"] = json!({});
-        state["authority"] = stamp.clone();
-    }
-    if node.get("review_grant").is_some() && find(db, "run", field(state, "id")?)?.is_some() {
-        return run::schedule(db, task, graph, node, bound, state, lock);
+    if matches!(
+        AttemptStatus::of(state),
+        AttemptStatus::Queued | AttemptStatus::PermissionRequired
+    ) && state["requests"].as_object().map_or(0, |ports| ports.len())
+        < bound.as_object().context("Invalid bindings")?.len()
+    {
+        permission::recover_attempt_requests(db, task, state, &revisions)?;
     }
     crate::workspace::follow_up::check(db, task, node, Some(bound))?;
     let projected;
@@ -266,8 +332,13 @@ fn step(
     } else {
         bound
     };
-    state["bindings"] = bound.clone();
     if node["kind"] == "mcp_result" {
+        let producer = field(&node["inputs"]["candidate"], "node")?;
+        ensure!(
+            graph["activity"][producer]["authority"] == stamp,
+            "MCP candidate authority expired"
+        );
+        state["bindings"] = bound.clone();
         state["waiting_reason"] = json!({"reason":"mcp_result","tool":node["tool"]});
         AttemptStatus::Waiting.write(state);
         return Ok(());

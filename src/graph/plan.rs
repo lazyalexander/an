@@ -8,22 +8,65 @@ fn revision_key(task: &str, revision: &Value) -> String {
     canonical(&json!([task, revision]))
 }
 
+pub(super) fn withheld_revision(plan: &Value) -> Value {
+    json!({"plan_id":plan["plan_id"],"plan_revision":plan["plan_revision"],"status":"authority_changed"})
+}
+
+// Phase 1 receipts have no stamp. Their immutable revision retains it.
+pub(super) fn visible_revision(
+    db: &Connection,
+    task: &str,
+    receipt: &Value,
+    authority: &str,
+) -> Result<bool> {
+    if let Some(stamp) = receipt.get("authority") {
+        return Ok(stamp == authority);
+    }
+    let plan = get(
+        db,
+        "plan_revision",
+        &revision_key(task, &receipt["plan_revision"]),
+    )?;
+    Ok(plan["context"]["authority"] == authority)
+}
+
+pub(super) fn restore_proposal_links(
+    db: &Connection,
+    task: &str,
+    proposal: &mut Value,
+) -> Result<()> {
+    if proposal.get("instruction_cursor").is_none() {
+        // Phase 1 stored these links only on the immutable revision.
+        let revision = get(
+            db,
+            "plan_revision",
+            &revision_key(task, &proposal["plan_revision"]),
+        )?;
+        for field in ["instruction_cursor", "previous_plan_revision"] {
+            proposal[field] = revision[field].clone();
+        }
+    }
+    Ok(())
+}
+
 fn context(db: &Connection, task: &str, record: &Value, graph: &Value) -> Result<Value> {
     let authority = hash(canonical(&permission::stamp(db, task)?).as_bytes());
-    let instruction = graph["events"]
-        .as_array()
-        .context("Expected events")?
-        .iter()
-        .rev()
-        .find(|e| {
-            e["kind"] == "instruction"
-                && e["actor"] == "user"
-                && e["data"]["authority"] == authority
-        });
+    let instruction = latest_instruction(graph, &authority)?;
     Ok(
         json!({"authority":authority,"instruction":instruction,"base_revision":graph["revision"],
         "catalog_digest":hash(canonical(&json!([record["inputs"],record["work"],record["editable"]])).as_bytes())}),
     )
+}
+pub(super) fn latest_instruction<'a>(
+    graph: &'a Value,
+    authority: &str,
+) -> Result<Option<&'a Value>> {
+    Ok(graph["events"]
+        .as_array()
+        .context("Expected events")?
+        .iter()
+        .rev()
+        .find(|e| view::instruction_visible(e, authority)))
 }
 
 fn check_keys(args: &Value, keys: &[&str]) -> Result<()> {
@@ -31,6 +74,34 @@ fn check_keys(args: &Value, keys: &[&str]) -> Result<()> {
         args.as_object()
             .is_some_and(|m| m.keys().all(|k| keys.contains(&k.as_str()))),
         "Unexpected plan field"
+    );
+    Ok(())
+}
+
+fn check_dependencies(graph: &Value, additions: &[Value]) -> Result<()> {
+    let unavailable: BTreeSet<_> = additions
+        .iter()
+        .flat_map(|node| {
+            let after = node["after"].as_array().into_iter().flatten();
+            let inputs = node["inputs"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .map(|reference| &reference["node"]);
+            after.chain(inputs).filter_map(Value::as_str)
+        })
+        .filter(|id| {
+            let status = AttemptStatus::of(&graph["activity"][id]);
+            status.unavailable()
+                || (status != AttemptStatus::Done
+                    && scheduler::save_dependencies(&graph["nodes"][id]).any(|dependency| {
+                        AttemptStatus::of(&graph["activity"][dependency]).unavailable()
+                    }))
+        })
+        .collect();
+    ensure!(
+        unavailable.is_empty(),
+        "Replace dependencies on unavailable nodes {unavailable:?} with available steps or inputs"
     );
     Ok(())
 }
@@ -76,6 +147,7 @@ fn validate_static(
             "Plan requires immutable spools"
         );
     }
+    check_dependencies(graph, additions)?;
     let mut nodes = graph["nodes"].as_object().context("Missing nodes")?.clone();
     admission::validate_nodes(db, task, record, &mut nodes, additions, None)?;
     let steps = args["steps"].as_array().context("Expected steps")?;
@@ -85,6 +157,33 @@ fn validate_static(
         .map(|n| field(n, "id"))
         .collect::<Result<_>>()?;
     let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for step in steps {
+        let id = field(step, "node")?;
+        if !seen.insert(id) {
+            duplicates.insert(id);
+        }
+    }
+    if seen != runs || !duplicates.is_empty() {
+        let issues = [
+            (
+                "Missing run nodes",
+                runs.difference(&seen).copied().collect::<Vec<_>>(),
+            ),
+            (
+                "Non-run or unknown nodes",
+                seen.difference(&runs).copied().collect(),
+            ),
+            ("Duplicate nodes", duplicates.into_iter().collect()),
+        ];
+        let detail = issues
+            .into_iter()
+            .filter(|(_, nodes)| !nodes.is_empty())
+            .map(|(label, nodes)| format!("{label}: {nodes:?}"))
+            .collect::<Vec<_>>()
+            .join(". ");
+        anyhow::bail!("Steps must list every run node exactly once, in dependency order. {detail}");
+    }
     let mut previous = None;
     for step in steps {
         check_keys(step, &["node", "description"])?;
@@ -94,10 +193,6 @@ fn validate_static(
             "Expected nonempty single-line step description"
         );
         let id = field(step, "node")?;
-        ensure!(
-            runs.contains(id) && seen.insert(id),
-            "Expected one step per run"
-        );
         // A valid step order can be imposed on a scratch graph without creating a cycle.
         if let Some(prior) = previous {
             let after = nodes
@@ -115,7 +210,6 @@ fn validate_static(
         previous = Some(id);
     }
     validate(&nodes).context("Steps out of dependency order")?;
-    ensure!(seen == runs, "Expected one step per run");
     for node in additions {
         if let Some(save) = node.get("save") {
             ensure!(
@@ -131,15 +225,27 @@ pub fn execute(task: &str, op: &str, args: &Value) -> Result<Value> {
     let mut db = connect()?;
     let _lock = instances::lock(&db, task)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if matches!(op, "review" | "enable" | "show") {
+    if matches!(op, "review" | "enable" | "show" | "history") {
         permission::controller(&tx, task)?;
     } else {
         permission::current(&tx, task)?;
     }
     let mut graph = find(&tx, "graph", task)?.unwrap_or_else(empty);
     let mut record = get(&tx, "task", task)?;
+    if op == "history" {
+        return super::projections::read(&tx, task, &graph, op, args);
+    }
     if matches!(op, "show" | "plan_get") {
-        return show(&tx, task, &graph, args);
+        let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
+        let mut result = show(&tx, task, &graph, args)?;
+        if result.is_object() && result["context"]["authority"] != authority {
+            result = withheld_revision(&result);
+        }
+        if op == "plan_get" {
+            result["latest_instruction_cursor"] =
+                json!(latest_instruction(&graph, &authority)?.map(|e| &e["cursor"]));
+        }
+        return Ok(result);
     }
     ensure!(record["closed"] != true, "Task closed");
     if op == "enable" {
@@ -176,6 +282,11 @@ pub fn execute(task: &str, op: &str, args: &Value) -> Result<Value> {
         ensure!(
             prior["args"] == *args,
             "Idempotency key reused with different content"
+        );
+        let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
+        ensure!(
+            visible_revision(&tx, task, &prior["receipt"], &authority)?,
+            "Plan receipt belongs to a previous authority"
         );
         return Ok(prior["receipt"].clone());
     }
@@ -244,7 +355,7 @@ fn propose(
     ensure!(
         args.get("instruction_cursor")
             .is_none_or(|c| c.is_u64() && *c == ctx["instruction"]["cursor"]),
-        "Stale instruction cursor"
+        "Stale instruction cursor. Latest instruction cursor: {}. Read the current instruction before acknowledging it, or omit instruction_cursor", ctx["instruction"]["cursor"]
     );
     validate_static(db, task, record, graph, args)?;
     let routes = crate::intent::normalize_routes(
@@ -269,19 +380,22 @@ fn propose(
         put(db, "plan_state", &key, &state)?;
     }
     let revision = previous + 1;
+    let explicit = args.get("instruction_cursor").is_some();
     let mut plan = json!({"task":task,"plan_id":id,"plan_revision":revision,"previous_plan_revision":previous,
-                "base_revision":args["base_revision"],"instruction_cursor":ctx["instruction"]["cursor"],"steps":args["steps"],
+                "instruction_cursor_explicit":explicit,"base_revision":args["base_revision"],"instruction_cursor":ctx["instruction"]["cursor"],"steps":args["steps"],
                 "nodes":args["nodes"],"routes":args["routes"],"normalized_routes":routes,"context":ctx});
     let digest = hash(canonical(&plan).as_bytes());
     plan["digest"] = json!(digest);
     let cursor = graph["events"].as_array().unwrap().len() + 1;
-    let receipt = json!({"plan_id":id,"plan_revision":revision,"digest":digest,"status":"pending","cursor":cursor});
-    event(graph, "agent", "plan_proposed", task, receipt.clone());
+    let receipt = json!({"plan_id":id,"plan_revision":revision,"digest":digest,"status":"pending","cursor":cursor,"instruction_cursor_explicit":explicit,"instruction_cursor":ctx["instruction"]["cursor"],"previous_plan_revision":previous});
+    let mut head = receipt.clone();
+    head["authority"] = ctx["authority"].clone();
+    event(graph, "agent", "plan_proposed", task, head.clone());
     let k = revision_key(task, &plan["plan_revision"]);
     plan["cursor"] = json!(cursor);
     put(db, "plan_revision", &k, &plan)?;
     put(db, "plan_state", &k, &json!({"status":"pending"}))?;
-    graph["plan"] = receipt.clone();
+    graph["plan"] = head;
     Ok(receipt)
 }
 
@@ -328,7 +442,7 @@ fn review(
     let id = uid();
     let cursor = graph["events"].as_array().unwrap().len() + 1;
     let review = json!({"task":task,"stage":"plan","plan_id":plan["plan_id"],"plan_revision":plan["plan_revision"],"digest":plan["digest"],
-                "action":action,"feedback":feedback,"review_id":id,"cursor":cursor,"controller":permission::controller_identity(db,task)?,
+                "action":action,"feedback":feedback,"review_id":id,"cursor":cursor,"authority":ctx["authority"],"controller":permission::controller_identity(db,task)?,
                 "time_ms":now_ms(),"idempotency_key":args["idempotency_key"]});
     put(db, "plan_review", &id, &review)?;
     event(
@@ -354,6 +468,53 @@ fn review(
     )
 }
 
+pub(super) fn invalidate(db: &Connection, task: &str, graph: &mut Value) -> Result<()> {
+    if matches!(
+        graph["plan"]["status"].as_str(),
+        Some("approved" | "pending")
+    ) {
+        let key = revision_key(task, &graph["plan"]["plan_revision"]);
+        let mut state = get(db, "plan_state", &key)?;
+        state["status"] = json!("instruction_changed");
+        graph["plan"]["status"] = state["status"].clone();
+        put(db, "plan_state", &key, &state)?;
+    }
+    for state in graph["activity"]
+        .as_object_mut()
+        .context("Missing graph activity")?
+        .values_mut()
+    {
+        let status = AttemptStatus::of(state);
+        if !matches!(
+            status,
+            AttemptStatus::Queued
+                | AttemptStatus::PermissionRequired
+                | AttemptStatus::Waiting
+                | AttemptStatus::Running
+                | AttemptStatus::Unknown
+        ) {
+            continue;
+        }
+        let attempt = field(state, "id")?;
+        // Submission can commit before the scheduler checkpoints the activity.
+        if let Some(run) = find(db, "run", attempt)? {
+            if run["status"] != "authorization_expired"
+                && !instances::retire_unadmitted(db, task, attempt, run)?
+            {
+                // Observe the committed run without dispatching another command.
+                if status != AttemptStatus::Unknown {
+                    AttemptStatus::Running.write(state);
+                }
+                continue;
+            }
+        }
+        permission::retire_attempt_requests(db, task, attempt, &state["requests"])?;
+        AttemptStatus::Superseded.write(state);
+        state.as_object_mut().unwrap().remove("waiting_reason");
+    }
+    Ok(())
+}
+
 fn target(
     db: &Connection,
     task: &str,
@@ -368,7 +529,7 @@ fn target(
             && ["plan_id", "plan_revision", "digest"]
                 .iter()
                 .all(|k| head[k] == args[k]),
-        "Expected latest {status} plan; use an_plan_propose"
+        "Expected latest {status} plan for the current instruction; use an_plan_propose"
     );
     let plan = get(
         db,
@@ -424,6 +585,10 @@ pub(super) fn consume(
                 .is_none_or(|v| *v == plan["instruction_cursor"]),
         "Submission differs from approved plan"
     );
+    check_dependencies(
+        graph,
+        plan["nodes"].as_array().context("Missing plan nodes")?,
+    )?;
     let key = revision_key(task, &plan["plan_revision"]);
     let mut state = get(db, "plan_state", &key)?;
     state["status"] = json!("consumed");
@@ -516,4 +681,157 @@ fn validate_routes(
         "Plan contains routes outside its graph"
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "isolated test databases")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn followup_proposal_rejects_superseded_order_and_input_dependencies() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        let record = json!({"work":{"writer@demo":"w"},"inputs":{"note":"v"}});
+        put(
+            &db,
+            "admission",
+            "demo",
+            &json!({"manifest":{"schema":"an.spool/v2"}}),
+        )?;
+        // The instruction retires the queued writer. The document can still be
+        // saving until the scheduler observes its superseded writer.
+        let mut graph = json!({"revision":1,"events":[],"nodes":{
+            "x":{"id":"x","kind":"run","spool":"writer@demo","argv":["write"],"outputs":["file"],
+                 "inputs":{"value":{"node":"document","port":"response"}}},
+            "document":{"id":"document","kind":"surface","outputs":["response","document"],"save":{"node":"x","port":"file"}}},
+            "activity":{"x":{"id":"writer","status":"queued"},"document":{"id":"doc","status":"saving"}}});
+        invalidate(&db, "task", &mut graph)?;
+        for (dependency, source, origin) in [
+            ("x", json!({"input":"note"}), "task-input:note"),
+            ("x", json!({"node":"x","port":"file"}), "writer@demo"),
+            (
+                "document",
+                json!({"node":"document","port":"document"}),
+                "writer@demo",
+            ),
+        ] {
+            let mut node =
+                json!({"id":"followup","kind":"delivery","inputs":{"file":source},"outputs":[]});
+            if source["input"].is_string() {
+                node["after"] = json!([dependency]);
+            }
+            let args = json!({"base_revision":1,"previous_plan_revision":0,"idempotency_key":"followup",
+                "steps":[],"nodes":[node],"routes":[{"operation":"publish","destination":"task","origin":origin,"source":source}]});
+            // The identical proposal is admissible with a completed producer.
+            let mut completed = graph.clone();
+            completed["activity"]["x"]["status"] = json!("done");
+            let tx = db.unchecked_transaction()?;
+            assert_eq!(
+                propose(&tx, "task", &record, &mut completed, &args, &json!({}))?["status"],
+                "pending"
+            );
+            tx.rollback()?;
+            let err = propose(&db, "task", &record, &mut graph, &args, &json!({})).unwrap_err();
+            assert!(err.to_string().contains("unavailable nodes"));
+            assert!(err.to_string().contains(&format!("{dependency:?}")));
+            assert!(graph["events"].as_array().unwrap().is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn followup_rejects_failed_and_cancelled_producers_by_name() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        for status in ["failed", "cancelled"] {
+            for edge in ["after", "inputs"] {
+                let graph = json!({"nodes":{"writer":{"id":"writer","kind":"run","outputs":["file"]}},
+                                   "activity":{"writer":{"status":status}}});
+                let mut followup = json!({"kind":"delivery","id":"publish","inputs":{"file":{"input":"note"}},"outputs":[]});
+                if edge == "after" {
+                    followup["after"] = json!(["writer"]);
+                } else {
+                    followup["inputs"]["file"] = json!({"node":"writer","port":"file"});
+                }
+                let error = validate_static(
+                    &db,
+                    "task",
+                    &json!({}),
+                    &graph,
+                    &json!({"nodes":[followup]}),
+                )
+                .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("Replace dependencies on unavailable nodes {\"writer\"}"),
+                    "{status} {edge}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saving_document_with_failed_or_cancelled_writer_is_unavailable() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let mut graph = json!({"nodes":{"doc":{"id":"doc","kind":"surface","save":{"node":"writer","port":"file"}}},
+            "activity":{"doc":{"status":"saving"}}});
+        for status in ["failed", "cancelled"] {
+            graph["activity"]["writer"]["status"] = json!(status);
+            for edge in [
+                json!({"after":["doc"]}),
+                json!({"inputs":{"file":{"node":"doc","port":"document"}}}),
+            ] {
+                let mut publish = json!({"id":"publish","kind":"delivery","outputs":[]});
+                publish
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(edge.as_object().unwrap().clone());
+                let error =
+                    validate_static(&db, "task", &json!({}), &graph, &json!({"nodes":[publish]}))
+                        .unwrap_err();
+                assert!(error.to_string().contains("unavailable nodes {\"doc\"}"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn new_instruction_retires_blocked_publication_and_preserves_started_work() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
+        let mut graph = json!({"activity":{
+            "started":{"id":"started","status":"running"},
+            "recover":{"id":"recover","status":"queued"},
+            "publish":{"id":"publish","status":"permission_required","requests":{"file":"approval"}},
+            "new":{"id":"new","status":"queued"}
+        }});
+        put(
+            &db,
+            "request",
+            "approval",
+            &json!({"task":"task","state":"pending"}),
+        )?;
+        put(
+            &db,
+            "run",
+            "recover",
+            &json!({"task":"task","status":"running"}),
+        )?;
+        put(
+            &db,
+            "run",
+            "started",
+            &json!({"task":"task","status":"running","started_at":1}),
+        )?;
+        invalidate(&db, "task", &mut graph)?;
+        assert_eq!(graph["activity"]["started"]["status"], "running");
+        assert_eq!(graph["activity"]["recover"]["status"], "running");
+        for node in ["publish", "new"] {
+            assert_eq!(graph["activity"][node]["status"], "superseded");
+        }
+        assert_eq!(get(&db, "request", "approval")?["state"], "superseded");
+        Ok(())
+    }
 }

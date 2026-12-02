@@ -95,13 +95,13 @@ pub(super) fn accept(
         "MCP result belongs to another attempt, tool or source run"
     );
     let state = &mut graph["activity"][id];
-    state["outputs"] = json!({"result":{"source":artifact,"revision":item["revision"],"tool":item["tool"],"call":item["call"]}});
+    state["outputs"] = json!({"result":instances::artifact_binding(artifact, &item)});
     state
         .as_object_mut()
         .context("Invalid attempt")?
         .remove("waiting_reason");
     AttemptStatus::Done.write(state);
-    event(
+    evidence::activity_event(
         graph,
         "host",
         "mcp_result",

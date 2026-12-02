@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from acceptance.catalog import load, select
 from acceptance.metrics import parse
-from acceptance.runtime import Runner, environment, inventory
+from acceptance.runtime import Runner, environment, inventory, prerequisites
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,6 +75,14 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertEqual(runner.run([check("cli", "", requires=["an"])], {"cli"}), 1)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(runner.report["checks"][-1]["status"], "blocked")
+
+    def test_stopped_service_reports_remedy_once(self):
+        result = subprocess.CompletedProcess([], 1, "", "apiserver is not running")
+        with patch("acceptance.runtime.shutil.which", return_value="container"), patch(
+                "acceptance.runtime.subprocess.run", return_value=result) as run:
+            reasons = prerequisites({"requires": ["container", "image:first", "image:second"]}, ROOT, {}, None)
+        self.assertEqual(reasons, ["Apple Container service is not running; run `container system start`"])
+        self.assertEqual(run.call_count, 1)
 
     def test_container_inventory_projects_ids_only_and_detects_leaks(self):
         with patch("acceptance.runtime.probe", return_value=json.dumps([

@@ -10,7 +10,7 @@ Contract with an agent command (any harness):
 - It is started with the working directory set to the task's private state
   directory, which persists across wakes so the agent can resume a session.
 - Its stdin is one JSON object: ``task``, ``cursor`` (last event covered by
-  this wake), ``events`` (the triggering events), ``mcp_servers`` (An MCP
+  this wake), ``authority`` (the stamp used to project the events), ``events`` (the triggering events), ``mcp_servers`` (An MCP
   configuration for this task, including its delegated credential) and ``state_dir``.
 - Its environment holds only ``HOME``, ``PATH``, ``TMPDIR``, the names listed
   in ``agent.env``, and ``AN_HOME``/``AN_AGENT_TOKEN``/``AN_TASK``/``AN_BINARY``.
@@ -31,8 +31,12 @@ import threading
 import time
 from pathlib import Path
 
+from .commands import Commands
+
 TRIGGERS = {("user", "instruction"), ("user", "responded"), ("user", "resumed")}
 BASE_ENV = ("HOME", "PATH", "TMPDIR")
+# A pending MCP graph wait rechecks its credential every 250ms.
+WAKE_EXIT_GRACE_S = 1
 
 
 def state_root() -> Path:
@@ -58,17 +62,38 @@ def save_checkpoint(directory, value):
     temp.replace(directory / "cursor")
 
 
-def wake_events(events):
+def wake_events(events, head, plan_review_required):
     # The first wake may have submitted between the person's approval and
     # its own exit. Wait for the lease, then check the full unread batch.
     submitted = {e.get("instruction_cursor") for e in events
                  if e.get("actor") == "agent" and e.get("kind") == "submitted"}
     latest = max((e["cursor"] for e in events if (e.get("actor"), e.get("kind"))
                   == ("user", "instruction")), default=0)
+    proposed = {e["data"].get("instruction_cursor") for e in events
+                if e.get("kind") == "plan_proposed" and e["data"].get("instruction_cursor_explicit") is True}
+    acknowledged = {cursor for cursor in submitted | proposed if cursor is not None}
+    through = max(acknowledged, default=0) if plan_review_required else 0
+    reported = {e["data"].get("delivery_cursor") for e in events if e.get("kind") == "message"
+                and e["data"].get("purpose") == "result"}
+    seen = set()
     triggers = []
     for event in events:
         key = event.get("actor"), event.get("kind")
-        if key == ("user", "intent_decided"):
+        data = event.get("data", {})
+        identity = data.get("review_id") or event["cursor"]
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if key in (("user", "review_feedback"), ("user", "plan_approved")):
+            status = "approved" if key[1] == "plan_approved" else data["action"]
+            if (event["cursor"] > latest and head.get("status") == status
+                    and all(head.get(k) == data[k] for k in ("plan_id", "plan_revision", "digest"))):
+                triggers.append(event)
+        elif key == ("host", "done") and data.get("delivery") and event["cursor"] not in reported:
+            triggers.append(event)
+        elif key == ("user", "instruction") and (event["cursor"] <= through or event["cursor"] in acknowledged):
+            continue
+        elif key == ("user", "intent_decided"):
             cursor = event["data"]["instruction_cursor"]
             if cursor >= latest and cursor not in submitted:
                 triggers.append(event)
@@ -91,6 +116,7 @@ class Runner:
         # The agent starts in its own directory: hand it an absolute binary path.
         found = shutil.which(binary)
         self.binary = str(Path(found).resolve()) if found else binary
+        self.commands = Commands(self.binary)
         self.command = settings["command"]
         self.poll_s = settings["poll_ms"] / 1000
         self.timeout_s = settings["timeout_s"]
@@ -101,6 +127,7 @@ class Runner:
         self.status_by_task = {}
         self.procs = {}
         self.finishers = {}
+        self.ending = set()
         self.guard = threading.Lock()
         self.stop_event = threading.Event()
         self.thread = None
@@ -140,7 +167,7 @@ class Runner:
 
     # -- polling ---------------------------------------------------------
     def loop(self):
-        generations = {}
+        authorities = {}
         while not self.stop_event.is_set():
             snapshot = self.turns.copy()
             if snapshot:
@@ -151,19 +178,21 @@ class Runner:
                 except (OSError, ValueError, subprocess.CalledProcessError):
                     states = {}
                 for task, row in states.items():
-                    if row["closed"] or row["ended"]:
-                        if self.retire:
-                            self.retire(task)
-                        generations.pop(task, None)
-                        continue
-                    if not row["active"]:
-                        self.set_status(task, "waiting", "Controller credential required")
-                        continue
                     try:
-                        if self.refresh and generations.get(task) != row["generation"]:
-                            self.refresh(task)
-                        generations[task] = row["generation"]
                         saved = checkpoint(self.root / task)
+                        if saved.get("authority") != row["authority"]:
+                            self.end_changed_wake(task)
+                        if row["closed"] or row["ended"]:
+                            if self.retire:
+                                self.retire(task)
+                            authorities.pop(task, None)
+                            continue
+                        if not row["active"]:
+                            self.set_status(task, "waiting", "Controller credential required")
+                            continue
+                        if self.refresh and authorities.get(task) != row["authority"]:
+                            self.refresh(task)
+                        authorities[task] = row["authority"]
                         if self.command and row["cursor"] > saved["cursor"] and time.time() >= saved.get("retry_at", 0):
                             if not row["paused"] or task in self.procs:
                                 self.poll(task)
@@ -172,15 +201,7 @@ class Runner:
             self.stop_event.wait(self.poll_s)
 
     def an(self, task, action, body):
-        env = dict(os.environ)
-        if self.turns.get(task):
-            env["AN_TURN"] = self.turns[task]
-        proc = subprocess.run([self.binary, "graph", "--task", task, action],
-                              input=json.dumps(body), text=True, capture_output=True,
-                              env=env, check=False)
-        if proc.returncode:
-            raise ValueError(proc.stderr.strip() or "An command failed")
-        return json.loads(proc.stdout)
+        return self.commands(["graph", "--task", task, action], body, self.turns.get(task))
 
     def directory(self, task):
         path = self.root / task
@@ -192,9 +213,12 @@ class Runner:
         with self.guard:
             running = self.procs.get(task)
         if running is not None:
-            state = self.an(task, "state", {"after": checkpoint(directory)["cursor"]})
-            if any(e.get("actor") == "user" and e.get("kind") == "stopped" for e in state["events"]):
+            saved = checkpoint(directory)
+            state = self.an(task, "state", {"after": saved["cursor"]})
+            if state["stop_cursor"] > saved["cursor"]:
                 signal_wake(running)
+            elif state["authority"] != saved.get("authority"):
+                self.end_changed_wake(task)
             return
         # Hold the lease through settlement. A still-running child also holds it
         # if its controller exits while waiting for its result.
@@ -210,6 +234,24 @@ class Runner:
             if lease is not None:
                 lease.close()
 
+    def end_changed_wake(self, task):
+        # MCP already denies this wake. Let a blocked wait report the error
+        # before reaping its process group, without delaying other tasks.
+        with self.guard:
+            proc = self.procs.get(task)
+            if proc is None or task in self.ending:
+                return
+            self.ending.add(task)
+
+        def terminate():
+            with self.guard:
+                if self.procs.get(task) is proc:
+                    signal_wake(proc, signal.SIGKILL)
+
+        timer = threading.Timer(WAKE_EXIT_GRACE_S, terminate)
+        timer.daemon = True
+        timer.start()
+
     def launch_if_ready(self, task, directory, lease):
         saved = checkpoint(directory)
         if time.time() < saved.get("retry_at", 0):
@@ -217,7 +259,8 @@ class Runner:
         cursor = saved["cursor"]
         state = self.an(task, "state", {"after": cursor})
         events = state.get("events", [])
-        triggers = wake_events(events)
+        reviewed = state.get("plan_review_required", False)
+        triggers = wake_events(events, state.get("plan") or {}, reviewed)
         if any(e.get("kind") == "closed" for e in events):
             triggers = []
         elif triggers and state.get("control") == "paused":
@@ -228,25 +271,32 @@ class Runner:
         if not triggers:
             save_checkpoint(directory, {**saved, "cursor": new_cursor})
             return
-        return self.wake(task, directory, new_cursor, triggers, saved, lease)
+        return self.wake(task, directory, new_cursor, triggers, saved, lease, reviewed, state["authority"])
 
     # -- waking ----------------------------------------------------------
     def set_status(self, task, state, detail=None):
         with self.guard:
             self.status_by_task[task] = {"state": state, **({"detail": detail} if detail else {})}
 
-    def wake(self, task, directory, cursor, triggers, saved, lease):
+    def wake(self, task, directory, cursor, triggers, saved, lease, plan_review_required, authority):
+        grant = self.commands(["permission", "delegate", "--task", task], {}, self.turns[task])
+        if grant["authority"] != authority:
+            # Rotation between event projection and delegation. Retry from the saved cursor.
+            return False
+        servers = self.mcp[task].copy()
+        server = servers["an"]
+        servers["an"] = {**server, "env": {**server["env"], "AN_AGENT_TOKEN": grant["agent_token"]}}
         env = {k: os.environ[k] for k in (*BASE_ENV, *self.passthrough) if k in os.environ}
         env.pop("AN_TURN", None)
         env.update(AN_TASK=task, AN_BINARY=str(self.binary),
                    AN_HOME=os.environ.get("AN_HOME", str(self.root.parent)),
-                   AN_AGENT_TOKEN=self.mcp[task]["an"]["env"]["AN_AGENT_TOKEN"])
-        payload = {"task": task, "cursor": cursor, "events": triggers,
-                   "mcp_servers": self.mcp.get(task, {}), "state_dir": str(directory)}
+                   AN_AGENT_TOKEN=grant["agent_token"])
+        payload = {"task": task, "authority": authority, "plan_review_required": plan_review_required, "cursor": cursor, "events": triggers,
+                   "mcp_servers": servers, "state_dir": str(directory)}
         with self.guard:
             if self.stop_event.is_set():
                 return False
-            save_checkpoint(directory, {"cursor": cursor, "state": "failed",
+            save_checkpoint(directory, {"cursor": cursor, "authority": authority, "state": "failed",
                                         "detail": f"Outcome of agent wake through event {cursor} is unknown"})
             try:
                 proc = subprocess.Popen(self.command, cwd=directory, env=env, encoding="utf-8", errors="replace",
@@ -283,6 +333,9 @@ class Runner:
             else:
                 tail = (err or "").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
                 detail = tail[0][:300]
+            with self.guard:
+                if task in self.ending:
+                    state, detail = "failed", "authority changed; this wake has ended"
             save_checkpoint(directory, {"cursor": payload["cursor"], "state": state,
                                         **({"detail": detail} if detail else {})})
             (directory / "last-wake.log").write_text((out or "") + "\n--- stderr ---\n" + (err or ""),
@@ -290,6 +343,7 @@ class Runner:
         finally:
             with self.guard:
                 self.procs.pop(task, None)
+                self.ending.discard(task)
                 self.finishers.pop(task, None)
                 self.status_by_task[task] = {"state": state, **({"detail": detail} if detail else {})}
             lease.close()

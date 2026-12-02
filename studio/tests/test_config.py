@@ -40,6 +40,7 @@ def test_defaults_load_and_name_an_existing_locale():
     ({"graph": {"poll_ms": 0}}, "positive integer"),
     ({"graph": {"poll_ms": True}}, "positive integer"),
     ({"graph": 5}, "must be an object"),
+    ({"agent": {"plan_review_required": "false"}}, "must be a boolean"),
     ({"locale": "xx-YY"}, "unknown locale"),
 ])
 def test_overrides_reject_typos_and_bad_values(tmp_path, override, message):

@@ -54,6 +54,8 @@ fn projections() -> Result<()> {
     db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")?;
     schema(&db)?;
     let tx = db.transaction()?;
+    crate::store::put(&tx, "task", "t", &json!({}))?;
+    crate::store::put(&tx, "turn", "t", &json!("epoch"))?;
     documents(&tx, "t", "a", 8)?;
     tx.execute("INSERT INTO pv_point VALUES('t',256,1,NULL,NULL)", [])?;
     for node in 0..32 {

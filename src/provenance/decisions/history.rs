@@ -29,17 +29,35 @@ pub fn view(db: &Connection, actor: &Actor, cursor: u64) -> Result<Value> {
     if actor.grant.is_some() {
         return Ok(json!({"task":actor.task,"cursor":cursor,"revision":rev}));
     }
+    let authority = actor.graph_authority(db)?;
+    let graph = find(db, "graph", &actor.task)?.unwrap_or_default();
+    let events = graph["events"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let visible = graph::visible_definitions(db, &actor.task, events, &authority)?;
     let mut stmt = db.prepare(include_str!("history.sql"))?;
     let mut rows = stmt.query(params![actor.task, cursor])?;
     let mut nodes = json!({});
     while let Some(r) = rows.next()? {
-        nodes[r.get::<_, String>(0)?] = serde_json::from_str(&r.get::<_, String>(1)?)?;
+        let mut node: Value = serde_json::from_str(&r.get::<_, String>(1)?)?;
+        graph::project_activity(db, &actor.task, &mut node["activity"], Some(&authority))?;
+        let id: String = r.get(0)?;
+        graph::project_definition(&mut node["node"], visible.contains(&id));
+        nodes[id] = node;
     }
     let (control, event): (Option<String>, Option<String>) = db.query_row(
         "SELECT control,event FROM pv_point WHERE task=? AND cursor=?",
         params![actor.task, cursor],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let mut event: Value = event
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or_default();
+    if !graph::stored_event_visible(db, &actor.task, &event, &authority)? {
+        event = Value::Null;
+    }
     let mut choices=db.prepare("SELECT v.artifact,v.version,CASE WHEN json_extract(c.body,'$.task')=?1 AND
         json_extract(c.body,'$.accepted.cursor')<=?2 THEN json_extract(c.body,'$.choice') ELSE 'proposed' END
         FROM pv_version v JOIN pv_artifact a ON a.id=v.artifact LEFT JOIN pv_choice c USING(artifact,version)
@@ -47,7 +65,7 @@ pub fn view(db: &Connection, actor: &Actor, cursor: u64) -> Result<Value> {
     let decisions=choices.query_map(params![actor.task,cursor],|r|Ok(json!({"artifact":r.get::<_,String>(0)?,"version":r.get::<_,u64>(1)?,"state":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(
         json!({"decisions":decisions,"task":actor.task,"cursor":cursor,"revision":rev,"nodes":nodes,"control":control,
-        "event":event.map(|s|serde_json::from_str::<Value>(&s)).transpose()?}),
+        "event":event}),
     )
 }
 
@@ -94,7 +112,7 @@ pub fn decide(tx: &Transaction, actor: &Actor, decision: Decision) -> Result<Val
         "host",
         "decision_recorded",
         &actor.task,
-        json!({"receipt":id}),
+        json!({"receipt":id,"authority":actor.graph_authority(tx)?}),
     );
     let event = graph["events"]
         .as_array()
@@ -159,14 +177,15 @@ pub fn require_accepted(db: &Connection, task: &str, id: &str) -> Result<()> {
 
 // Registration is itself a graph event. A decision cannot claim to have seen
 // an earlier position than the first appearance of the proposal in that task.
-pub fn proposed(tx: &Connection, task: &str, receipt: &Value) -> Result<()> {
+pub fn proposed(tx: &Connection, actor: &Actor, receipt: &Value) -> Result<()> {
+    let task = &actor.task;
     let mut graph = find(tx, "graph", task)?.unwrap_or_else(graph::empty);
     graph::event(
         &mut graph,
         "host",
         "versions_registered",
         task,
-        json!({"receipt":receipt["id"]}),
+        json!({"receipt":receipt["id"],"authority":actor.graph_authority(tx)?}),
     );
     put(tx, "graph", task, &graph)
 }

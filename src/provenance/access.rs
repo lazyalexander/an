@@ -187,6 +187,14 @@ impl Actor {
         })
     }
 
+    /// The actor was authenticated in this transaction. Delegated readers use
+    /// the task scope without needing the controller credential.
+    pub(super) fn graph_authority(&self, db: &Connection) -> Result<String> {
+        Ok(hash(
+            crate::store::canonical(&permission::delegation_scope(db, &self.task)?).as_bytes(),
+        ))
+    }
+
     pub fn may_observe_position(&self) -> bool {
         self.grant.is_none()
             || self
@@ -217,7 +225,7 @@ impl Actor {
         }
         match right {
             Right::ReadInstruction { cursor } => {
-                super::instruction::exists(db, &self.task, *cursor)
+                Ok(super::instruction::visible(db, self, *cursor)?.is_some())
             }
             Right::Release { node, attempt } => {
                 let graph = get(db, "graph", &self.task)?;

@@ -9,6 +9,10 @@ pub(super) fn schedule(
 ) -> Result<()> {
     let attempt = field(state, "id")?.to_owned();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(
+        state["authority"] == evidence::digest(&permission::stamp(&tx, task)?),
+        "Presentation authority changed"
+    );
     let t = get(&tx, "task", task)?;
     let delivery = node["kind"] == "delivery";
     let mut release = None;
@@ -40,7 +44,9 @@ pub(super) fn schedule(
             crate::intent::graph_route(&tx, op, &node["inputs"][name], dest, item)?,
         )? {
             let id = field(&p, "request_id")?;
-            let row = get(&tx, "request", id)?;
+            let mut row = get(&tx, "request", id)?;
+            row["graph_attempt"] = json!(attempt);
+            row["graph_port"] = json!(name);
             tx.execute_batch("ROLLBACK TO graph_access")?;
             put(&tx, "request", id, &row)?;
             state["requests"][name] = json!(id);
@@ -49,6 +55,7 @@ pub(super) fn schedule(
             return Ok(());
         }
     }
+    state["bindings"] = bound.clone();
     if delivery {
         if node.get("package").is_some() {
             package(&tx, bound, &node["package"], &Value::Null)?;
@@ -74,7 +81,7 @@ pub(super) fn schedule(
             }
         }
         let rev = revision(&tx, &files)?;
-        let mut record = json!({"id":attempt,"task":task,"node":node["id"],"title":node["title"],"bindings":bound,"package":node["package"],"revision":rev,"outputs":files.as_object().unwrap().keys().collect::<Vec<_>>(),"workspace":t["workspace"]});
+        let mut record = json!({"id":attempt,"task":task,"node":node["id"],"authority":state["authority"],"title":node["title"],"bindings":bound,"package":node["package"],"revision":rev,"outputs":files.as_object().unwrap().keys().collect::<Vec<_>>(),"workspace":t["workspace"]});
         if let Some(receipt) = release {
             record["release_receipt"] = receipt["id"].clone();
             state["release_receipt"] = receipt["id"].clone();

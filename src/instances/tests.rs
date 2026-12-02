@@ -331,3 +331,105 @@ fn public_arguments_cannot_supply_graph_context() {
         }
     }
 }
+
+#[test]
+fn run_recovery_preserves_full_mcp_result_binding() -> Result<()> {
+    if std::env::var_os("AN_BINDING_FIXTURE").is_none() {
+        let directory = std::env::temp_dir().join(uid());
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "instances::tests::run_recovery_preserves_full_mcp_result_binding",
+            ])
+            .env("AN_BINDING_FIXTURE", "1")
+            .env("AN_HOME", &directory)
+            .env("AN_TURN", "owner")
+            .status()?;
+        fs::remove_dir_all(directory)?;
+        ensure!(status.success(), "MCP binding fixture failed");
+        return Ok(());
+    }
+    let mut db = connect()?;
+    let spool = "consumer@demo";
+    let source = "artifact-result";
+    let tx = db.transaction()?;
+    let rev = revision(&tx, &json!({"file":"YQ=="}))?;
+    tx.commit()?;
+    let task = json!({"work":{spool:rev},"tools":{"app/select":"v1"}});
+    let item = json!({"task":"t","revision":rev,"server":"app","server_revision":"v1","tool":"app/select","call":"call-1"});
+    let expected = json!({"source":source,"revision":rev,"tool":"app/select","call":"call-1"});
+    put(&db, "task", "t", &task)?;
+    put(&db, "turn", "t", &json!("owner"))?;
+    put(&db, "artifact", source, &item)?;
+    put(&db, "server", "app", &json!({"revision":"v1"}))?;
+    put(&db, "admission", "demo", &json!({}))?;
+    let authority =
+        crate::store::hash(crate::store::canonical(&permission::stamp(&db, "t")?).as_bytes());
+    let inputs = json!({"choice":{"node":"answer","port":"result"}});
+    let graph = super::GraphRunContext {
+        authority: &authority,
+        attempt: "run",
+        bindings: &json!({}),
+        sources: &inputs,
+        review_grant: None,
+    };
+    let manifest = json!({"inputs":[{"name":"choice","required":true}]});
+    let mut instance =
+        json!({"id":"worker","task":"t","spool":spool,"status":"running","intent":"load"});
+    let mut args = json!({"argv":["consume"],"inputs":{"choice":source},"outputs":[]});
+    let mut commit = |args: &Value| {
+        submit(
+            &mut db,
+            "t",
+            &task,
+            &mut instance,
+            super::submission::SubmitRequest {
+                args,
+                graph: Some(&graph),
+            },
+            &manifest,
+            |_, _| Err(std::io::Error::other("fixture stopped at worker launch")),
+        )
+    };
+    let pending = commit(&args)?;
+    let approval = string(&pending, "request_id")?;
+    let registry = connect()?;
+    let mut request = get(&registry, "request", approval)?;
+    request["state"] = json!("once");
+    put(&registry, "request", approval, &request)?;
+    args["input_requests"]["choice"] = json!(approval);
+    assert_eq!(commit(&args)?, "run");
+    let mut run = get(&db, "run", "run")?;
+    assert_eq!(run["graph_bindings"][source], expected);
+    // Cover the commit/checkpoint gap, a truncated legacy checkpoint, and
+    // a complete historical checkpoint whose artifact receipt is gone.
+    for fixture in ["committed", "legacy-truncated", "legacy-checkpoint"] {
+        let mut activity = json!({"status":"running","id":"run","attempt":1,"authority":authority});
+        if fixture != "committed" {
+            run["graph_bindings"] = json!({});
+            put(&db, "run", "run", &run)?;
+            activity["bindings"]["choice"] = json!({"source":source,"revision":rev});
+        }
+        if fixture == "legacy-checkpoint" {
+            db.execute(
+                "DELETE FROM objects WHERE kind='artifact' AND id=?",
+                [source],
+            )?;
+            activity["bindings"]["choice"] = expected.clone();
+        }
+        put(
+            &db,
+            "graph",
+            "t",
+            &json!({"revision":1,"events":[],
+            "nodes":{"consumer":{"id":"consumer","kind":"run","inputs":inputs}},
+            "activity":{"consumer":activity}}),
+        )?;
+        let state = crate::graph::dispatch("t", "graph_state", &json!({}))?;
+        assert_eq!(
+            state["activity"]["consumer"]["bindings"]["choice"],
+            expected
+        );
+    }
+    Ok(())
+}

@@ -57,6 +57,13 @@ pub fn release(db: &Connection, run: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn release_waiting(db: &Connection, run: &str) -> Result<bool> {
+    Ok(db.execute(
+        "DELETE FROM execution_queue WHERE run=? AND admitted=0",
+        [run],
+    )? == 1)
+}
+
 pub fn position(db: &Connection, run: &str) -> Result<Option<u64>> {
     Ok(db
         .query_row(

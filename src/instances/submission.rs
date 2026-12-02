@@ -4,7 +4,7 @@ use super::worker::reap;
 use super::{save, string};
 use crate::engine::capacity;
 use crate::store::uid;
-use crate::store::{get, put, revision, root};
+use crate::store::{canonical, get, hash, put, revision, root};
 use crate::{artifacts, permission};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, TransactionBehavior};
@@ -71,10 +71,17 @@ pub(super) fn submit(
     let mut retry_approvals = Vec::new();
     let mut decisions = Vec::new();
     let mut files = json!({});
+    let mut committed_bindings = graph_bindings.clone();
     let mut provenance_inputs = json!({});
     let mut input_stamp = Value::Null;
     if !bindings.is_empty() || graph.is_some() {
         input_stamp = permission::stamp(&tx, task)?;
+    }
+    if let Some(context) = graph {
+        ensure!(
+            hash(canonical(&input_stamp).as_bytes()) == context.authority,
+            "Run input authority changed"
+        );
     }
     // Roll back approval consumption if a later port still needs a decision.
     tx.execute_batch("SAVEPOINT input_decisions")?;
@@ -111,6 +118,9 @@ pub(super) fn submit(
             (rev, None)
         } else if source.starts_with("artifact-") {
             let item = bridge_artifact(&tx, task, t, source)?;
+            if graph.is_some() {
+                committed_bindings[source] = super::artifact_binding(source, &item);
+            }
             let origin = string(&item, "tool")?;
             (
                 item["revision"].clone(),
@@ -229,7 +239,11 @@ pub(super) fn submit(
             };
             if let Some(mut pending) = pending {
                 let id = string(&pending, "request_id")?.to_owned();
-                let row = get(&tx, "request", &id)?;
+                let mut row = get(&tx, "request", &id)?;
+                if let Some(attempt) = graph_attempt {
+                    row["graph_attempt"] = json!(attempt);
+                    row["graph_port"] = json!(port);
+                }
                 tx.execute_batch("ROLLBACK TO input_decisions")?;
                 put(&tx, "request", &id, &row)?;
                 if let Some(port) = port {
@@ -283,7 +297,7 @@ pub(super) fn submit(
                 r["retry_approvals"] = json!(retry_approvals);
             }
         }
-        r["graph_bindings"] = graph_bindings.clone();
+        r["graph_bindings"] = committed_bindings;
         let digest = spool.rsplit_once('@').context("Invalid admitted image")?.1;
         let image = get(&tx, "admission", digest)?;
         r["image_code"] = image["code_revision"].clone();

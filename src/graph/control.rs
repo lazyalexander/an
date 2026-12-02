@@ -59,7 +59,7 @@ pub(super) fn apply(
         "user",
         past,
         task,
-        json!({"cancelled":stop.cancelled_nodes, "cancelling":stop.runs}),
+        json!({"authority":super::evidence::digest(&permission::stamp(tx, task)?),"cancelled":stop.cancelled_nodes, "cancelling":stop.runs}),
     );
     put(tx, "graph", task, graph)?;
     let receipt = json!({"control":mode,"cancelled":stop.cancelled_nodes,"cancelling":stop.runs});

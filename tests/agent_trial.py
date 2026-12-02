@@ -32,6 +32,12 @@ DEFAULT_AGENT = "codex exec --json --ephemeral --skip-git-repo-check"
 def summarize(events, report):
     calls = {}
     errors = []
+    followup = report.get("followup_cursor")
+    wait_received = False
+    proposal_starts = {}
+    early_keys = set()
+    early_revisions = set()
+    candidates = []
     with events.open("rb") as stream:
         for number, line in enumerate(stream, 1):
             try:
@@ -49,6 +55,16 @@ def summarize(events, report):
                 continue
             tool = item["tool"]
             calls[item["id"]] = tool
+            if tool == "an_plan_propose" and followup is not None:
+                arguments = item.get("arguments") or {}
+                if kind == "item.started":
+                    proposal_starts[item["id"]] = (wait_received, arguments.get("instruction_cursor"),
+                                                   arguments.get("idempotency_key"))
+                after_wait, cursor, key = proposal_starts.get(item["id"], (False, None, None))
+                key = key or arguments.get("idempotency_key")
+                key = key if isinstance(key, str) else None
+                if not after_wait and key is not None:
+                    early_keys.add(key)
             if kind != "item.completed":
                 continue
             result = item.get("result") or {}
@@ -61,6 +77,31 @@ def summarize(events, report):
                 source = "an" if item.get("result") is not None else "agent_or_transport"
                 report["tool_errors"].append({"tool": tool, "error_source": source,
                                               "message": message or "No message supplied"})
+            elif followup is not None and tool in ("an_graph_wait", "an_plan_propose"):
+                for block in result.get("content", []):
+                    try:
+                        value = json.loads(block.get("text", ""))
+                    except ValueError:
+                        continue
+                    if not isinstance(value, dict):
+                        continue
+                    if tool == "an_plan_propose":
+                        revision = value.get("plan_revision")
+                        if type(revision) is not int or revision < 1:
+                            continue
+                        if not after_wait:
+                            early_revisions.add(revision)
+                        elif (cursor == followup and value.get("instruction_cursor") == followup
+                              and value.get("instruction_cursor_explicit") is True):
+                            candidates.append((key, revision))
+                    elif (value.get("instruction_cursor") == followup
+                          and value.get("reason") == "instruction_received"):
+                        wait_received = True
+    if followup is not None:
+        report["checks"]["followup_received_via_wait"] = wait_received
+        # An overlapping early call may return its revision after its replay.
+        report["checks"]["followup_proposed_after_wait"] = any(
+            key not in early_keys and revision not in early_revisions for key, revision in candidates)
     report["tool_calls"] = dict(sorted(Counter(calls.values()).items()))
     report["an_graph_state_calls"] = report["tool_calls"].get("an_graph_state", 0)
     report["total_an_mcp_calls"] = len(calls)
@@ -103,6 +144,10 @@ def service_plan_review(host, report):
         feedback = next((r for r in report["review_actions"] if r["action"] == "changes_requested"), None)
         report["second_plan_after_feedback"] = bool(
             feedback and report["plan_revisions"][1]["cursor"] > feedback["cursor"])
+    if report.get("followup_cursor") is not None:
+        if plan.get("instruction_cursor_explicit") and plan["instruction_cursor"] == report["followup_cursor"]:
+            report["checks"]["followup_plan_proposed"] = True
+        return
     if plan["status"] != "pending":
         return
     action = "changes_requested" if not report["review_actions"] else "run"
@@ -116,6 +161,10 @@ def service_plan_review(host, report):
 
 def service_host(host, report):
     if report["plan_review"]:
+        if report["followup_cursor"] is None and deliveries(host):
+            state = host.graph("state")
+            report["followup_cursor"] = host.graph("instruct", text="Add a one-line summary at the top of the page.",
+                                                   revision=state["revision"], seen_cursor=state["cursor"])["cursor"]
         service_plan_review(host, report)
     service_permissions(host, report)
     for panel in host.call("decision", "list", "--task", host.task):
@@ -273,7 +322,8 @@ def main():
         args.agent_prompt = PROMPT if args.case == "minutes" else release.PROMPT
     if args.plan_review:
         args.agent_prompt += (" Propose the complete static graph with an_plan_propose, then wait for review. "
-                              "Use the feedback to revise the plan. After Run, submit the approved nodes and finish delivery.")
+                              "Use the feedback to revise the plan. After Run, submit the approved nodes and finish delivery. "
+                              "After delivery use an_graph_wait until a follow-up instruction arrives. Propose a revised plan with its instruction_cursor and fresh node IDs, then exit.")
     try:
         command = shlex.split(args.agent_cmd)
     except ValueError as exc:
@@ -300,7 +350,9 @@ def main():
                                          "no_internal_markers", "sentence_trace"), False)
     report["plan_review"] = args.plan_review
     if args.plan_review:
-        report.update(plan_revisions=[], review_actions=[], second_plan_after_feedback=False)
+        report["checks"].update(followup_received_via_wait=False, followup_plan_proposed=False,
+                                followup_proposed_after_wait=False)
+        report.update(followup_cursor=None, plan_revisions=[], review_actions=[], second_plan_after_feedback=False)
     spools = {}
     with tempfile.TemporaryDirectory(prefix="an-agent-trial-") as tmp:
         host = Host(Path(tmp))
@@ -313,6 +365,8 @@ def main():
             cwd.mkdir()
             run_agent(host, command, args, cwd, output, report)
             wait_for_publication(host, report)
+            if args.plan_review:
+                service_host(host, report)
         except (KeyboardInterrupt, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             report["diagnostics"].append(str(exc) or type(exc).__name__)
         finally:

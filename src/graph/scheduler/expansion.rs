@@ -38,7 +38,7 @@ pub(super) fn accept_expansion(
         state["proposal_request"] = request["request_id"].clone();
         AttemptStatus::PermissionRequired.write(state);
         graph["activity"][id] = state.clone();
-        event(graph, "host", "proposal_permission_required", id, json!({}));
+        evidence::activity_event(graph, "host", "proposal_permission_required", id, json!({}));
         put(&tx, "graph", task, graph)?;
         tx.commit()?;
         return Ok(());
@@ -82,7 +82,7 @@ pub(super) fn accept_expansion(
         next["drivers"][field(addition, "id")?] = json!(id);
     }
     next["activity"][id] = state.clone();
-    event(
+    evidence::activity_event(
         &mut next,
         "host",
         "expanded",

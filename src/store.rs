@@ -24,7 +24,20 @@ pub fn root() -> Result<PathBuf> {
 pub fn connect() -> Result<Connection> {
     let db = Connection::open(root()?.join("registry.sqlite3"))?;
     db.busy_timeout(crate::config::load()?.seconds("sqlite_busy_s"))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS objects (kind, id, body, PRIMARY KEY(kind,id))")?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS objects (kind, id, body, PRIMARY KEY(kind,id));
+        CREATE INDEX IF NOT EXISTS request_by_graph_attempt
+        ON objects(json_extract(body,'$.task'), json_extract(body,'$.graph_attempt'))
+        WHERE kind='request' AND json_extract(body,'$.graph_attempt') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS legacy_presentation_by_attempt
+        ON objects(json_extract(body,'$.task'), json_extract(body,'$.details[0]'))
+        WHERE kind='request' AND json_extract(body,'$.graph_attempt') IS NULL
+          AND json_extract(body,'$.operation') IN ('preview','publish')
+          AND json_array_length(body,'$.scope')=3 AND json_array_length(body,'$.details')=2;
+        CREATE INDEX IF NOT EXISTS pending_request_by_task_turn
+        ON objects(json_extract(body,'$.task'), json_extract(body,'$.turn'))
+        WHERE kind='request' AND json_extract(body,'$.state')='pending'",
+    )?;
     crate::provenance::schema(&db)?;
     Ok(db)
 }

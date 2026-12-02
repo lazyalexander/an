@@ -452,7 +452,8 @@ el("sources").ontoggle=async()=>{
       heading.textContent=id+" · "+statusLabel(record.execution.status);
       pre.textContent=JSON.stringify(record,null,2);
       d.append(heading,pre);
-      const types = record.node.kind==="model" ? ["input","output"].filter(k=>record.execution.evidence?.[k] || record.execution.evidence?.available?.includes(k)) : ["code","work","input","log"];
+      const evidence = record.execution.evidence;
+      const types = evidence?.available ?? (record.node.kind==="model" ? ["input","output"].filter(k=>evidence?.[k]) : ["code","work","input","log"]);
       if(record.execution.evidence) for(const type of types){
         d.append(button(t("evidence."+type),async()=>{
           const value=await api("evidence",{...body,source:id,type});
@@ -476,6 +477,7 @@ function renderControls() {
   el("control-state").textContent = view.closed ? t("control.closed") : paused ? t("control.paused") : "";
   const agent = view.agent || {};
   el("agent-state").textContent = agent.state === "running" ? t("agent.running")
+    : agent.state === "waiting" && agent.reason === "connection" ? t("agent.waiting_for_connection")
     : agent.state === "failed" ? t("agent.failed", {detail: agent.detail || ""}) : "";
   if (!view.authorized || view.closed) {
     el("instruct").hidden = true;

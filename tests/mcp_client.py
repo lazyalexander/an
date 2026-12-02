@@ -7,7 +7,10 @@ import subprocess
 
 class Mcp:
     def __init__(self, server):
-        env = {**os.environ, **server.get("env", {})}
+        env = dict(os.environ)
+        if "AN_AGENT_TOKEN" in server.get("env", {}):
+            env.pop("AN_TURN", None)
+        env.update(server.get("env", {}))
         self.proc = subprocess.Popen(
             [server["command"], *server["args"]],
             env=env,

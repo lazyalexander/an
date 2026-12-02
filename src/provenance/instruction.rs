@@ -3,7 +3,7 @@ use super::{
     access::{Actor, Right},
     BlockRef,
 };
-use crate::store::{canonical, find, get, put};
+use crate::store::{canonical, find, put};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -109,14 +109,17 @@ pub(crate) fn capture(
     )
 }
 
-pub(super) fn exists(db: &Connection, task: &str, cursor: u64) -> Result<bool> {
-    Ok(find(db, "graph", task)?.is_some_and(|graph| {
-        graph["events"].as_array().is_some_and(|events| {
-            events
-                .iter()
-                .any(|event| event["cursor"] == cursor && event["kind"] == "instruction")
-        })
-    }))
+pub(super) fn visible(db: &Connection, actor: &Actor, cursor: u64) -> Result<Option<Value>> {
+    let Some(graph) = find(db, "graph", &actor.task)? else {
+        return Ok(None);
+    };
+    let authority = actor.graph_authority(db)?;
+    Ok(graph["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["cursor"] == cursor && crate::graph::instruction_visible(e, &authority))
+        .map(|e| e["data"].clone()))
 }
 
 pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {
@@ -150,14 +153,8 @@ pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value
         )?;
     }
     // The explicit instruction right permits the words as well as the selected references.
-    let graph = get(db, "graph", &actor.task)?;
-    let event = graph["events"]
-        .as_array()
-        .context("Missing events")?
-        .iter()
-        .find(|e| e["cursor"] == cursor && e["kind"] == "instruction")
-        .context("Instruction unavailable")?;
-    Ok(json!({"cursor":cursor,"instruction":event["data"],"selection":selection}))
+    let instruction = visible(db, actor, cursor)?.context("Instruction unavailable")?;
+    Ok(json!({"cursor":cursor,"instruction":instruction,"selection":selection}))
 }
 
 #[cfg(test)]
@@ -181,15 +178,18 @@ mod tests {
             &key("t", 4),
             &json!({"blocks":[block]}),
         )?;
+        let actor = super::super::access::test_controller("t");
+        put(&db, "task", "t", &json!({}))?;
+        put(&db, "turn", "t", &json!("epoch"))?;
+        let authority = actor.graph_authority(&db)?;
         put(
             &db,
             "graph",
             "t",
             &json!({"events":[{
-                "cursor":4,"kind":"instruction","data":{"text":"revise","context":{"seen_cursor":3}}
+                "cursor":4,"actor":"user","kind":"instruction","data":{"authority":authority,"text":"revise","context":{"seen_cursor":3}}
             }]}),
         )?;
-        let actor = super::super::access::test_controller("t");
         let value = read(&db, &actor, &json!({"cursor":4}))?;
         assert_eq!(value["selection"]["blocks"][0], block);
         assert!(read(

@@ -227,12 +227,12 @@
   },
   {
     "name": "an_plan_propose",
-    "description": "Propose a complete static graph. List each run in dependency order and its data routes. Wait for review before submit.",
+    "description": "Propose a complete static graph. In steps, list only run nodes, each exactly once in dependency order. Exclude surface and delivery nodes. Include the graph's data routes. Wait for review before submit.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "idempotency_key": {"type": "string"},
-        "instruction_cursor": {"type": "integer", "minimum": 1},
+        "instruction_cursor": {"type": "integer", "minimum": 1, "description": "Explicitly acknowledge the current instruction you read. Omitting this links the draft to the current instruction without acknowledging it."},
         "base_revision": {"type": "integer", "minimum": 0},
         "previous_plan_revision": {"type": "integer", "minimum": 0, "description": "Use 0 for the first proposal."},
         "steps": {
@@ -347,7 +347,7 @@
   },
   {
     "name": "an_plan_get",
-    "description": "Read the latest or a specified plan revision and its review.",
+    "description": "Read the latest or a specified plan revision and its review, including latest_instruction_cursor (null when no current instruction exists).",
     "inputSchema": {
       "type": "object",
       "properties": {"plan_id": {"type": "string"}, "plan_revision": {"type": "integer", "minimum": 1}},
@@ -521,7 +521,7 @@
   },
   {
     "name": "an_graph_wait",
-    "description": "Wait after the last cursor for plan feedback, approval, blockers or delivery.",
+    "description": "Return the earliest unread instruction_received, review_feedback, plan_approved or delivery before persistent blockers. Resume after the returned cursor. latest_instruction_cursor is null when no current instruction exists.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -587,6 +587,7 @@
         "text": {"type": "string"},
         "purpose": {"type": "string", "enum": ["progress", "question", "result"]},
         "reply_to": {"type": "integer"},
+        "delivery_cursor": {"type":"integer","minimum":1,"description":"For a result handing back delivered files, the completed delivery event cursor."},
         "idempotency_key": {"type": "string"}
       },
       "required": ["text", "idempotency_key"],

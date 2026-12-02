@@ -35,11 +35,21 @@ fn parse_json(input: &str) -> serde_json::Result<Value> {
 enum Plan {
     Enable(Task),
     Review(Task),
+    History {
+        #[command(flatten)]
+        target: Task,
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
+    },
     Show {
         #[command(flatten)]
         target: Task,
         #[arg(long)]
         revision: Option<u64>,
+        #[arg(long)]
+        plan_id: Option<String>,
     },
 }
 
@@ -229,11 +239,25 @@ pub(crate) fn run() -> Result<()> {
                     "review",
                     serde_json::from_reader(std::io::stdin().lock())?,
                 ),
-                Plan::Show { target, revision } => (
+                Plan::History {
                     target,
-                    "show",
-                    revision.map_or_else(|| json!({}), |r| json!({"plan_revision":r})),
-                ),
+                    after,
+                    limit,
+                } => (target, "history", json!({"after":after,"limit":limit})),
+                Plan::Show {
+                    target,
+                    revision,
+                    plan_id,
+                } => {
+                    let mut args = json!({});
+                    if let Some(r) = revision {
+                        args["plan_revision"] = json!(r);
+                    }
+                    if let Some(id) = plan_id {
+                        args["plan_id"] = json!(id);
+                    }
+                    (target, "show", args)
+                }
             };
             display(graph::plan::execute(&target.task, op, &args)?);
             Ok(())

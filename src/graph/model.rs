@@ -94,6 +94,10 @@ pub(super) fn schedule(
 ) -> Result<()> {
     let id = field(state, "id")?.to_owned();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(
+        *stamp == evidence::digest(&permission::stamp(&tx, task)?),
+        "Model reservation authority changed"
+    );
     let grant = get(&tx, "task", task)?["model_grant"].clone();
     ensure!(
         grant["alias"] == node["model"] && !grant["model"].is_null(),
@@ -102,70 +106,75 @@ pub(super) fn schedule(
     let input = field(&bound["request"], "revision")?;
     let dest = format!("model:{}", field(node, "model")?);
     let origin = binding_origin(&bound["request"]);
-    let call = if let Some(call) = find(&tx, "model_call", &id)? {
-        call
-    } else {
-        ensure!(
-            grant["model"].is_string(),
-            "This model requires the visual experiment branch"
-        );
-        if state["authority"] != *stamp {
-            state["requests"] = json!({});
-        }
-        state["authority"] = stamp.clone();
-        let cfg = crate::config::load()?;
-        let budget = grant["budget"].as_u64().unwrap_or(0);
-        let used: u64 = tx.query_row(
-            "SELECT count(*) FROM objects WHERE kind='model_call'
+    ensure!(
+        grant["model"].is_string(),
+        "This model requires the visual experiment branch"
+    );
+    let cfg = crate::config::load()?;
+    let budget = grant["budget"].as_u64().unwrap_or(0);
+    let used: u64 = tx.query_row(
+        "SELECT count(*) FROM objects WHERE kind='model_call'
              AND json_extract(body,'$.task')=? AND json_extract(body,'$.state')!='withdrawn'",
-            [task],
-            |row| row.get(0),
-        )?;
-        if used >= budget {
-            if let Some(request) = state["requests"]["model"].as_str() {
-                let mut row = get(&tx, "request", request)?;
-                if row["state"] == "pending" {
-                    row["state"] = json!("withdrawn");
-                    put(&tx, "request", request, &row)?;
-                }
+        [task],
+        |row| row.get(0),
+    )?;
+    if used >= budget {
+        if let Some(request) = state["requests"]["model"].as_str() {
+            let mut row = get(&tx, "request", request)?;
+            if row["state"] == "pending" {
+                row["state"] = json!("withdrawn");
+                put(&tx, "request", request, &row)?;
             }
-            tx.commit()?;
-            anyhow::bail!("Model call budget exhausted ({used}/{budget})");
         }
-        if let Some(p) = permission::graph_gate(
+        tx.commit()?;
+        anyhow::bail!("Model call budget exhausted ({used}/{budget})");
+    }
+    if let Some(p) = permission::graph_gate(
+        &tx,
+        task,
+        "model",
+        json!([origin, dest, input, grant["model"], id]),
+        json!([id, input, grant["model"]]),
+        state["requests"]["model"].as_str(),
+        json!(["model", origin, dest]),
+        crate::intent::graph_route(
             &tx,
-            task,
             "model",
-            json!([origin, dest, input, grant["model"], id]),
-            json!([id, input, grant["model"]]),
-            state["requests"]["model"].as_str(),
-            json!(["model", origin, dest]),
-            crate::intent::graph_route(
-                &tx,
-                "model",
-                &node["inputs"]["request"],
-                &dest,
-                &bound["request"],
-            )?,
-        )? {
-            state["requests"]["model"] = p["request_id"].clone();
-            AttemptStatus::PermissionRequired.write(state);
-            tx.commit()?;
-            return Ok(());
-        }
-        messages(&tx, input, cfg.limit("model_input_bytes"))?;
-        let call = json!({
-            "task": task, "node": node["id"], "attempt": id, "alias": node["model"],
-            "model": grant["model"], "kind":"text", "output_name":"result.json", "input": input, "input_origin": origin, "output": null,
-            "authority": stamp, "state": "reserved", "reserved_at": now_ms(), "usage": null,
-            "port": cfg.limit("ollama_port"), "timeout": cfg.limit("model_timeout_s"),
-            "input_limit": cfg.limit("model_input_bytes"), "output_limit": cfg.limit("model_output_tokens")
-        });
-        put(&tx, "model_call", &id, &call)?;
-        call
-    };
+            &node["inputs"]["request"],
+            &dest,
+            &bound["request"],
+        )?,
+    )? {
+        state["requests"]["model"] = p["request_id"].clone();
+        AttemptStatus::PermissionRequired.write(state);
+        tx.commit()?;
+        return Ok(());
+    }
+    messages(&tx, input, cfg.limit("model_input_bytes"))?;
+    let call = json!({
+        "task": task, "node": node["id"], "attempt": id, "alias": node["model"],
+        "model": grant["model"], "kind":"text", "output_name":"result.json", "input": input, "input_origin": origin, "output": null,
+        "authority": stamp, "bindings": bound, "state": "reserved", "reserved_at": now_ms(), "usage": null,
+        "port": cfg.limit("ollama_port"), "timeout": cfg.limit("model_timeout_s"),
+        "input_limit": cfg.limit("model_input_bytes"), "output_limit": cfg.limit("model_output_tokens")
+    });
+    put(&tx, "model_call", &id, &call)?;
     tx.commit()?;
-    state["bindings"] = bound.clone();
+    observe(db, state, call, stamp, paused)
+}
+
+pub(super) fn observe(
+    db: &Connection,
+    state: &mut Value,
+    call: Value,
+    stamp: &Value,
+    paused: bool,
+) -> Result<()> {
+    evidence::begin(state, &call["authority"]);
+    let id = field(&call, "attempt")?.to_owned();
+    if let Some(bindings) = call.get("bindings") {
+        state["bindings"] = bindings.clone();
+    }
     state["evidence"] = call.clone();
     if call["authority"] != *stamp {
         release_unsent(db, &id, "Model call authority expired")?;
@@ -173,6 +182,7 @@ pub(super) fn schedule(
     }
     match field(&call, "state")? {
         "completed" => {
+            let dest = format!("model:{}", field(&call, "alias")?);
             let name = call["output_name"].as_str().unwrap_or("result.json");
             state["outputs"][name] = json!({"spool":dest,"revision":call["output"],"attempt":id});
             AttemptStatus::Done.write(state);
@@ -424,11 +434,16 @@ pub fn worker(id: &str, fd: i32) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn history(db: &Connection, task: &str) -> Result<Vec<Value>> {
+pub(super) fn history(db: &Connection, task: &str, authority: &str) -> Result<Vec<Value>> {
     let mut query = db.prepare("SELECT body FROM objects WHERE kind='model_call' AND json_extract(body,'$.task')=? ORDER BY rowid")?;
     let mut calls = Vec::new();
     for row in query.query_map([task], |r| r.get::<_, String>(0))? {
-        calls.push(serde_json::from_str(&row?)?);
+        let call: Value = serde_json::from_str(&row?)?;
+        calls.push(if call["authority"] == authority {
+            call
+        } else {
+            json!({"node":call["node"],"state":call["state"]})
+        });
     }
     Ok(calls)
 }

@@ -13,14 +13,8 @@ pub(super) fn task(db: &Connection, task: &str, t: &Value, mut graph: Value) -> 
     } else {
         None
     };
+    project_nodes_and_activities(db, task, &mut graph, authority.as_deref())?;
     if !authorized {
-        for state in graph["activity"]
-            .as_object_mut()
-            .context("Invalid graph activity")?
-            .values_mut()
-        {
-            *state = json!({"status":state["status"]});
-        }
         for node in graph["nodes"]
             .as_object_mut()
             .context("Invalid graph nodes")?
@@ -35,8 +29,171 @@ pub(super) fn task(db: &Connection, task: &str, t: &Value, mut graph: Value) -> 
         Value::Null
     };
     Ok(
-        json!({"intent":intent,"task":task,"revision":graph["revision"],"nodes":graph["nodes"],"activity":graph["activity"],"closed":t["closed"]==true,"authorized":authorized,"timeline":timeline(&graph, authority.as_deref()),"control":graph.get("control").cloned().unwrap_or(json!("running"))}),
+        json!({"intent":intent,"task":task,"revision":graph["revision"],"nodes":graph["nodes"],"activity":graph["activity"],"closed":t["closed"]==true,"authorized":authorized,"timeline":timeline(db, task, &graph, authority.as_deref())?,"control":graph.get("control").cloned().unwrap_or(json!("running"))}),
     )
+}
+
+/// Apply the same visibility boundary to the checkpoint as to its event.
+fn payload_visible(db: &Connection, task: &str, data: &Value, authority: &str) -> Result<bool> {
+    if let Some(id) = data["delivery"].as_str() {
+        if !data["authority"].is_string() {
+            return Ok(super::evidence::publication_authority(db, task, id)? == authority);
+        }
+    }
+    if data["authority"] != authority {
+        return Ok(false);
+    }
+    let evidence = &data["evidence"];
+    if let Some(owner) = evidence.get("authority") {
+        return Ok(owner == authority);
+    }
+    // Check snapshots produced before run evidence carried its own stamp.
+    if let Some(id) = evidence["run"].as_str() {
+        return Ok(crate::store::find(db, "run", id)?.is_some_and(|r| {
+            r["task"] == task && super::evidence::digest(&r["input_stamp"]) == authority
+        }));
+    }
+    Ok(true)
+}
+
+pub(crate) fn project_activity(
+    db: &Connection,
+    task: &str,
+    state: &mut Value,
+    authority: Option<&str>,
+) -> Result<()> {
+    let bare = state.as_object().is_some_and(|m| {
+        m.keys()
+            .all(|key| matches!(key.as_str(), "id" | "attempt" | "status"))
+    });
+    let visible = if let Some(stamp) = authority {
+        bare || payload_visible(db, task, state, stamp)?
+    } else {
+        false
+    };
+    if !visible {
+        *state = json!({"status":state["status"]});
+    }
+    Ok(())
+}
+
+/// Definitions are immutable. Their submission or expansion owns their execution
+/// references even when the scheduler subsequently evaluates a different attempt.
+pub(crate) fn visible_definitions(
+    db: &Connection,
+    task: &str,
+    events: &[Value],
+    authority: &str,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut visible = std::collections::BTreeSet::new();
+    for event in events {
+        let members = match event["kind"].as_str() {
+            Some("submitted") => &event["nodes"],
+            Some("expanded") => &event["data"]["nodes"],
+            _ => continue,
+        };
+        // A legacy membership-only event can be public without proving the
+        // authority of the node's execution references.
+        if (event["data"]["authority"].is_string() || event["instruction_cursor"].is_u64())
+            && event_visible(db, task, events, event, authority)?
+        {
+            visible.extend(
+                members
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned),
+            );
+        }
+    }
+    Ok(visible)
+}
+
+pub(crate) fn project_definition(node: &mut Value, visible: bool) {
+    if visible {
+        return;
+    }
+    if let Some(fields) = node.as_object_mut() {
+        fields.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "id" | "kind"
+                    | "inputs"
+                    | "outputs"
+                    | "after"
+                    | "save"
+                    | "continuation"
+                    | "confirm_delivery"
+            )
+        });
+    }
+    for reference in node
+        .get_mut("inputs")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|m| m.values_mut())
+    {
+        if let Some(fields) = reference.as_object_mut() {
+            fields.retain(|key, _| matches!(key.as_str(), "node" | "port" | "input"));
+        }
+    }
+    for key in ["save", "confirm_delivery"] {
+        if let Some(fields) = node.get_mut(key).and_then(Value::as_object_mut) {
+            fields.retain(|key, _| matches!(key.as_str(), "node" | "port"));
+        }
+    }
+}
+
+fn project_nodes_and_activities(
+    db: &Connection,
+    task: &str,
+    graph: &mut Value,
+    authority: Option<&str>,
+) -> Result<()> {
+    if let Some(stamp) = authority {
+        let events = graph["events"].as_array().context("Missing graph events")?;
+        let visible = visible_definitions(db, task, events, stamp)?;
+        for (id, node) in graph["nodes"]
+            .as_object_mut()
+            .context("Missing graph nodes")?
+        {
+            project_definition(node, visible.contains(id));
+        }
+    }
+    for state in graph["activity"]
+        .as_object_mut()
+        .context("Invalid graph activity")?
+        .values_mut()
+    {
+        project_activity(db, task, state, authority)?;
+    }
+    Ok(())
+}
+
+pub(super) fn project_graph(
+    db: &Connection,
+    task: &str,
+    graph: &mut Value,
+    authority: &str,
+    after: u64,
+) -> Result<()> {
+    project_nodes_and_activities(db, task, graph, Some(authority))?;
+    let history = graph["events"].as_array().context("Missing events")?;
+    let mut events = Vec::new();
+    for event in history {
+        if event["cursor"].as_u64().context("Invalid event cursor")? > after
+            && event_visible(db, task, history, event, authority)?
+        {
+            let mut event = event.clone();
+            if event["kind"] == "plan_proposed" {
+                super::plan::restore_proposal_links(db, task, &mut event["data"])?;
+            }
+            events.push(event);
+        }
+    }
+    graph["events"] = Value::Array(events);
+    Ok(())
 }
 
 pub(super) fn requests(db: &Connection, task: &str, graph: &Value) -> Result<Value> {
@@ -79,12 +236,131 @@ pub(super) fn requests(db: &Connection, task: &str, graph: &Value) -> Result<Val
     Ok(json!(pending))
 }
 
+pub(crate) fn instruction_visible(event: &Value, authority: &str) -> bool {
+    event["kind"] == "instruction"
+        && event["actor"] == "user"
+        && event["data"]["authority"] == authority
+}
+
+pub(super) fn event_at<'a>(events: &'a [Value], cursor: &Value) -> Option<&'a Value> {
+    let index = usize::try_from(cursor.as_u64()?.checked_sub(1)?).ok()?;
+    events.get(index).filter(|event| &event["cursor"] == cursor)
+}
+
+pub(super) fn delivery_visible(
+    db: &Connection,
+    task: &str,
+    event: &Value,
+    authority: &str,
+) -> Result<bool> {
+    Ok(event["kind"] == "done"
+        && event["data"]["delivery"].is_string()
+        && payload_visible(db, task, &event["data"], authority)?)
+}
+
+pub(super) fn event_visible(
+    db: &Connection,
+    task: &str,
+    events: &[Value],
+    event: &Value,
+    authority: &str,
+) -> Result<bool> {
+    let data = &event["data"];
+    if data["authority"].is_string() && data["authority"] != authority {
+        return Ok(false);
+    }
+    let instruction =
+        |cursor| event_at(events, cursor).is_some_and(|e| instruction_visible(e, authority));
+    match event["kind"].as_str() {
+        Some("instruction") => Ok(instruction_visible(event, authority)),
+        Some("message") => {
+            if data["authority"] != authority
+                || !(data["reply_to"].is_null() || instruction(&data["reply_to"]))
+            {
+                return Ok(false);
+            }
+            if data["delivery_cursor"].is_null() {
+                return Ok(true);
+            }
+            match event_at(events, &data["delivery_cursor"]) {
+                Some(e) => delivery_visible(db, task, e, authority),
+                None => Ok(false),
+            }
+        }
+        Some("intent_decided") => Ok(instruction(&data["instruction_cursor"])),
+        Some("plan_proposed" | "plan_approved" | "review_feedback") => {
+            super::plan::visible_revision(db, task, &event["data"], authority)
+        }
+        // Historical surface events have only the request ID. Its committed
+        // waiting state carries the authority under which the panel was shown.
+        Some("responded" | "viewed") if event["data"].get("authority").is_none() => {
+            let id = event["data"]["request"]
+                .as_str()
+                .context("Missing surface request")?;
+            Ok(crate::store::find(db, "graph_ready", id)?
+                .is_some_and(|ready| ready["authority"] == authority))
+        }
+        // Older structural events may contain only public plan membership
+        // or a control transition. Receipts and execution IDs require proof.
+        Some("submitted") if data.is_null() => Ok(event["decision_receipt"].is_null()
+            && (event["instruction_cursor"].is_null()
+                || instruction(&event["instruction_cursor"]))),
+        Some("paused" | "resumed" | "stopped" | "closed") if !data["authority"].is_string() => {
+            Ok(data.as_object().is_some_and(|fields| {
+                fields
+                    .values()
+                    .all(|v| v.as_array().is_some_and(Vec::is_empty))
+            }))
+        }
+
+        _ => payload_visible(db, task, data, authority),
+    }
+}
+
+/// Historical projections store individual events. Only linked events need
+/// the graph history to check the authority of the referenced cursor.
+pub(crate) fn stored_event_visible(
+    db: &Connection,
+    task: &str,
+    event: &Value,
+    authority: &str,
+) -> Result<bool> {
+    let graph;
+    let linked_submission = event["kind"] == "submitted"
+        && event["data"].is_null()
+        && event["instruction_cursor"].is_u64();
+    let events = if linked_submission
+        || matches!(event["kind"].as_str(), Some("message" | "intent_decided"))
+    {
+        graph = get(db, "graph", task)?;
+        graph["events"]
+            .as_array()
+            .context("Missing events")?
+            .as_slice()
+    } else {
+        &[]
+    };
+    event_visible(db, task, events, event, authority)
+}
+
 /// Project only user-facing fields. Execution event data may contain prompts,
 /// commands, intermediate results and private binding metadata.
-fn timeline(graph: &Value, authority: Option<&str>) -> Vec<Value> {
+fn timeline(
+    db: &Connection,
+    task: &str,
+    graph: &Value,
+    authority: Option<&str>,
+) -> Result<Vec<Value>> {
+    let Some(stamp) = authority else {
+        return Ok(vec![]);
+    };
     let mut rows = Vec::new();
     let mut decisions = std::collections::HashMap::new();
-    for event in graph["events"].as_array().into_iter().flatten() {
+    let events = graph["events"].as_array().map_or(&[][..], Vec::as_slice);
+    for event in events {
+        if !event_visible(db, task, events, event, stamp)? {
+            continue;
+        }
         let id = &event["node"];
         let data = &event["data"];
         let kind = event["kind"].as_str().unwrap_or("");
@@ -95,8 +371,7 @@ fn timeline(graph: &Value, authority: Option<&str>) -> Vec<Value> {
                 row["kind"] = json!("delivery");
                 row["delivery"] = data["delivery"].clone();
             }
-            _ if authority.is_none() => continue,
-            "instruction" if data["authority"].as_str() == authority => {
+            "instruction" if event["actor"] == "user" => {
                 row["kind"] = json!("instruction");
                 row["text"] = data["text"].clone();
             }
@@ -164,7 +439,7 @@ fn timeline(graph: &Value, authority: Option<&str>) -> Vec<Value> {
         }
         rows.push(row);
     }
-    rows
+    Ok(rows)
 }
 
 /// Work nodes added together, as titled steps with their current status.
@@ -243,6 +518,18 @@ mod timeline_tests {
     use super::*;
     use crate::graph::event;
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "isolated historical surface fixture"
+    )]
+    fn timeline(graph: &Value, authority: Option<&str>) -> Vec<Value> {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")
+            .unwrap();
+        crate::store::put(&db, "graph_ready", "first", &json!({"authority":"current"})).unwrap();
+        super::timeline(&db, "task", graph, authority).unwrap()
+    }
+
     #[test]
     fn agent_work_folds_into_stages_with_readable_failures() {
         let mut graph = json!({"nodes":{
@@ -262,21 +549,21 @@ mod timeline_tests {
             "host",
             "expanded",
             "driver",
-            json!({"nodes":["fix"]}),
+            json!({"authority":"current","nodes":["fix"]}),
         );
         event(
             &mut graph,
             "host",
             "failed",
             "fix",
-            json!({"id":"a","error":"Guest command exited exit status: 7"}),
+            json!({"authority":"current","id":"a","error":"Guest command exited exit status: 7"}),
         );
         event(
             &mut graph,
             "host",
             "failed",
             "fix",
-            json!({"id":"b","error":"Denied by workspace flow policy"}),
+            json!({"authority":"current","id":"b","error":"Denied by workspace flow policy"}),
         );
         let rows = timeline(&graph, Some("current"));
         let stages: Vec<_> = rows.iter().filter(|r| r["kind"] == "stage").collect();
@@ -335,7 +622,7 @@ mod timeline_tests {
             "host",
             "failed",
             "job",
-            json!({"id":"job1","error":"hidden"}),
+            json!({"authority":"current","id":"job1","error":"hidden"}),
         );
         event(&mut graph, "user", "paused", "task", json!({}));
         event(
@@ -357,7 +644,7 @@ mod timeline_tests {
             "host",
             "done",
             "end",
-            json!({"delivery":"published","bindings":"hidden"}),
+            json!({"authority":"current","delivery":"published","bindings":"hidden"}),
         );
         let rows = timeline(&graph, Some("current"));
         assert_eq!(
@@ -370,7 +657,7 @@ mod timeline_tests {
         assert_eq!(rows[2]["request"], "second");
         assert!(rows[5].get("response").is_none());
         assert!(!json!(rows).to_string().contains("hidden"));
-        assert_eq!(timeline(&graph, None), vec![rows[6].clone()]);
-        assert_eq!(timeline(&graph, Some("next")).len(), 3);
+        assert!(timeline(&graph, None).is_empty());
+        assert_eq!(timeline(&graph, Some("next")).len(), 1);
     }
 }

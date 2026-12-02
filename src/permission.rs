@@ -9,21 +9,30 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{collections::HashSet, env, fs, path::PathBuf};
 pub fn current(db: &Connection, task: &str) -> Result<String> {
-    let active = get(db, "turn", task)?;
-    let epoch = active.as_str().context("Active host turn required")?;
     let host = env::var("AN_TURN").unwrap_or_default();
     if host_valid(db, task, &host)? {
-        return Ok(epoch.to_owned());
+        return Ok(get(db, "turn", task)?
+            .as_str()
+            .context("Active host turn required")?
+            .to_owned());
     }
     if matches!(
         env::args().nth(1).as_deref(),
         Some("mcp" | "_worker" | "_model-worker")
     ) {
         let token = env::var("AN_AGENT_TOKEN").unwrap_or_default();
-        if !token.is_empty()
-            && find(db, "agent_auth", &hash(token.as_bytes()))? == Some(json!([task, epoch]))
-        {
-            return Ok(epoch.to_owned());
+        if !token.is_empty() {
+            if let Some(grant) =
+                find(db, "agent_auth", &hash(token.as_bytes()))?.filter(|grant| grant[0] == task)
+            {
+                // Legacy turn-only delegations have no verifiable launch policy.
+                let scope = delegation_scope(db, task)?;
+                ensure!(
+                    scope.is_array() && grant[1] == scope,
+                    "authority changed; this wake has ended"
+                );
+                return Ok(scope[0].as_str().context("Missing turn")?.to_owned());
+            }
         }
     }
     bail!("Active host turn required")
@@ -106,8 +115,13 @@ pub fn cursors(args: Value) -> Result<Value> {
         let (cursor,paused): (i64,bool) = tx.query_row(
             "SELECT coalesce(json_array_length(body,'$.events'),0), coalesce(json_extract(body,'$.control')='paused',0) FROM objects WHERE kind='graph' AND id=?",
             [task], |r| Ok((r.get(0)?,r.get(1)?))).optional()?.unwrap_or_default();
+        let authority = if valid && epoch.is_string() {
+            Some(hash(canonical(&delegation_scope(&tx, task)?).as_bytes()))
+        } else {
+            None
+        };
         result[task] = json!({"closed":record["closed"]==true,"ended":epoch.is_null(),"active":valid,
-            "generation":hash(canonical(&epoch).as_bytes()),"cursor":cursor,"paused":paused});
+            "generation":hash(canonical(&epoch).as_bytes()),"authority":authority,"cursor":cursor,"paused":paused});
     }
     Ok(result)
 }
@@ -128,8 +142,8 @@ fn policy_context(db: &Connection, task: &str, turn: String) -> Result<(String, 
 }
 pub(crate) fn pending(db: &Connection, task: &str) -> Result<Vec<Value>> {
     let rev = stamp(db, task)?;
-    let mut stmt=db.prepare("SELECT body FROM objects WHERE kind='request' AND json_extract(body,'$.turn')=? AND json_extract(body,'$.state')='pending' ORDER BY rowid")?;
-    let mut rows = stmt.query([rev[0].as_str().context("Missing turn")?])?;
+    let mut stmt = db.prepare(include_str!("permission/pending.sql"))?;
+    let mut rows = stmt.query([task, rev[0].as_str().context("Missing turn")?])?;
     let mut items = vec![];
     while let Some(row) = rows.next()? {
         let r: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
@@ -139,6 +153,50 @@ pub(crate) fn pending(db: &Connection, task: &str) -> Result<Vec<Value>> {
     }
     Ok(items)
 }
+/// Recover port and instance bindings written before the graph checkpoint.
+pub(crate) fn recover_attempt_requests(
+    db: &Connection,
+    task: &str,
+    activity: &mut Value,
+    stamp: &Value,
+) -> Result<()> {
+    let mut stmt = db.prepare(include_str!("permission/attempt_requests.sql"))?;
+    let mut rows = stmt.query(rusqlite::params![task, activity["id"].as_str()])?;
+    while let Some(row) = rows.next()? {
+        let request: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if &request["revisions"] == stamp {
+            let port: String = row.get(1)?;
+            activity["requests"][&port] = request["id"].clone();
+            if matches!(
+                request["operation"].as_str(),
+                Some("input" | "handoff" | "block_input")
+            ) {
+                activity["instance"] = request["details"][0].clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// New graph requests carry their attempt before the scheduler checkpoint.
+pub(crate) fn retire_attempt_requests(
+    db: &Connection,
+    task: &str,
+    attempt: &str,
+    linked: &Value,
+) -> Result<()> {
+    // Older presentation requests name the attempt in details[0]. Other older
+    // requests can be identified by the graph's recorded per-port links.
+    db.execute(
+        "UPDATE objects SET body=json_set(body,'$.state','superseded')
+         WHERE kind='request' AND json_extract(body,'$.task')=?1 AND json_extract(body,'$.state')='pending'
+         AND (json_extract(body,'$.graph_attempt')=?2 OR id IN (SELECT value FROM json_each(?3))
+              OR (json_extract(body,'$.operation') IN ('preview','publish') AND json_extract(body,'$.details[0]')=?2))",
+        rusqlite::params![task, attempt, linked.to_string()],
+    )?;
+    Ok(())
+}
+
 pub fn stamp(db: &Connection, task: &str) -> Result<Value> {
     let (turn, flows, host) = context(db, task)?;
     Ok(json!([turn, flows["revision"], host["revision"]]))
@@ -255,15 +313,17 @@ fn apply(
                     find(&tx, "host_auth", &task)?.is_some(),
                     "Begin a new turn before delegating a legacy credential"
                 );
+                let scope = stamp(&tx, &task)?;
+                let authority = hash(canonical(&scope).as_bytes());
                 let token =
-                    hash(canonical(&json!(["agent", env::var("AN_TURN")?, turn])).as_bytes());
+                    hash(canonical(&json!(["agent", env::var("AN_TURN")?, authority])).as_bytes());
                 put(
                     &tx,
                     "agent_auth",
                     &hash(token.as_bytes()),
-                    &json!([task, turn]),
+                    &json!([task, scope]),
                 )?;
-                json!({"agent_token":token})
+                json!({"agent_token":token, "authority":authority})
             }
             Action::IntentShow => crate::intent::public(crate::intent::show(&tx, &task)?),
             Action::IntentPropose => {

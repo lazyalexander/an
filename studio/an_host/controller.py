@@ -11,11 +11,19 @@ from .runner import Runner, signal_wake
 from .task_registry import TaskRegistry
 from .task_view import task_view
 
-ACTIONS = set(
-    tomllib.loads(Path(__file__).with_name("controller.toml").read_text())["studio"][
-        "graph_actions"
-    ]
-)
+ACTIONS = tomllib.loads(Path(__file__).with_name("controller.toml").read_text())["studio"]
+
+
+def plan_command(an, action, current, body, turn):
+    if action == "plan-history":
+        return an(["plan", "history", "--task", current, "--after", str(body.get("after", 0)),
+                   "--limit", str(body.get("limit", 50))], {}, turn)
+    command = ["plan", action.removeprefix("plan-"), "--task", current]
+    if action == "plan-show" and "revision" in body:
+        command.extend(["--revision", str(body["revision"])])
+    if action == "plan-show" and "plan_id" in body:
+        command.extend(["--plan-id", body["plan_id"]])
+    return an(command, body, turn)
 
 
 @contextmanager
@@ -53,7 +61,7 @@ def controller(directory, options):
             text = body.get("text")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("Empty instruction")
-            return registry.start(workspace, harness, text)
+            return registry.start(workspace, harness, text, options["agent"].get("plan_review_required", False))
         if action in ("view", "deliveries", "open") and registry.is_retired(current):
 
             def read(name, args):
@@ -71,6 +79,8 @@ def controller(directory, options):
 
         if action == "view":
             return task_view(graph, runner.status(current))
+        if action in ACTIONS["plan_actions"]:
+            return plan_command(an, action, current, body, turn)
         if action == "intent-decide":
             return an(
                 [
@@ -105,7 +115,7 @@ def controller(directory, options):
                 {},
                 turn,
             )
-        if action in ACTIONS:
+        if action in ACTIONS["graph_actions"]:
             return graph(action, body)
         if action == "evidence":
             return graph("evidence", body)

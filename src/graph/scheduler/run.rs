@@ -1,5 +1,96 @@
 use super::*;
 
+pub(super) fn observe(
+    db: &mut Connection,
+    task: &str,
+    node: &Value,
+    state: &mut Value,
+    committed: &Value,
+    current: &Value,
+    lock: &File,
+) -> Result<()> {
+    let attempt = field(state, "id")?.to_owned();
+    evidence::begin(state, &evidence::digest(&committed["input_stamp"]));
+    if let Some(instance) = committed.get("instance") {
+        state["instance"] = instance.clone();
+    }
+    if node["kind"] == "expand" && state["authority"] != *current {
+        anyhow::bail!("Driver authority changed before acceptance");
+    }
+    if let Some(guard) = node.get("await_decision") {
+        state["decision_receipt"] = json!(crate::provenance::continuation::accepted(db, guard)?
+            .context("Missing driver decision")?);
+    }
+    if let Some(inputs) = committed["inputs"].as_object() {
+        let mut bindings = json!({});
+        for (port, source) in inputs {
+            if let Some(binding) = recover_binding(db, task, node, state, committed, port, source)?
+            {
+                bindings[port] = binding;
+            }
+        }
+        state["bindings"] = bindings;
+    }
+    instances::dispatch_locked(db, task, "status", &json!({"run":attempt}), lock)?;
+    let run = get(db, "run", &attempt)?;
+    state["evidence"] = json!({"authority":state["authority"],"run":attempt,"spool":run["spool"],"argv":run["argv"],"work":run["work"],"code":run["image_code"],"code_omissions":run["code_omissions"],"input":run["input"],"outputs":run["outputs"],"exit_code":run["exit_code"],"started_at":run["started_at"],"exited_at":run["exited_at"],"log":attempt});
+    if let Some(audit) = run.get("audit_revision") {
+        state["evidence"]["audit"] = audit.clone();
+    }
+    match field(&run, "status")? {
+        "running" | "cancel_pending" => AttemptStatus::Running.write(state),
+        "completed" | "awaiting_publication" | "delivered" => {
+            if let Some(rev) = run["candidate"].as_str().or(run["output"].as_str()) {
+                state["outputs"] = project_run_outputs(db, &run, &attempt, rev)?;
+            }
+            AttemptStatus::Done.write(state);
+        }
+        other => {
+            state["status"] = json!(other);
+            state["error"] = run["error"].clone();
+        }
+    }
+    Ok(())
+}
+
+fn recover_binding(
+    db: &Connection,
+    task: &str,
+    node: &Value,
+    state: &Value,
+    run: &Value,
+    port: &str,
+    source: &Value,
+) -> Result<Option<Value>> {
+    let Some(source) = source.as_str() else {
+        return Ok(None);
+    };
+    if let Some(bound) = run["graph_bindings"].get(source) {
+        return Ok(Some(bound.clone()));
+    }
+    let Some(revision) = run["bound_inputs"][port]["revision"].as_str() else {
+        return Ok(None);
+    };
+    // Older bridge runs recorded only the revision in bound_inputs. Use the
+    // same attempt's checkpoint or the immutable artifact receipt for its call.
+    if node["inputs"][port]["node"].is_string() {
+        let saved = &state["bindings"][port];
+        if saved["source"] == source
+            && saved["revision"] == revision
+            && saved["tool"].is_string()
+            && saved["call"].is_string()
+        {
+            return Ok(Some(saved.clone()));
+        }
+        if let Some(item) = find(db, "artifact", source)?
+            .filter(|item| item["task"] == task && item["revision"] == revision)
+        {
+            return Ok(Some(instances::artifact_binding(source, &item)));
+        }
+    }
+    Ok(Some(json!({"source":source,"revision":revision})))
+}
+
 pub(super) fn schedule(
     db: &mut Connection,
     task: &str,
@@ -10,35 +101,13 @@ pub(super) fn schedule(
     lock: &File,
 ) -> Result<()> {
     let attempt = field(state, "id")?.to_owned();
-    if find(db, "run", &attempt)?.is_some() {
-        instances::dispatch_locked(db, task, "status", &json!({"run":attempt}), lock)?;
-        let run = get(db, "run", &attempt)?;
-        state["evidence"] = json!({"run":attempt,"spool":run["spool"],"argv":run["argv"],"work":run["work"],"code":run["image_code"],"code_omissions":run["code_omissions"],"input":run["input"],"outputs":run["outputs"],"exit_code":run["exit_code"],"started_at":run["started_at"],"exited_at":run["exited_at"],"log":attempt});
-        if let Some(audit) = run.get("audit_revision") {
-            state["evidence"]["audit"] = audit.clone();
-        }
-        match field(&run, "status")? {
-            "running" | "cancel_pending" => AttemptStatus::Running.write(state),
-            "completed" | "awaiting_publication" | "delivered" => {
-                if let Some(rev) = run["candidate"].as_str().or(run["output"].as_str()) {
-                    state["outputs"] = project_run_outputs(db, &run, &attempt, rev)?;
-                }
-                AttemptStatus::Done.write(state);
-            }
-            other => {
-                state["status"] = json!(other);
-                state["error"] = run["error"].clone();
-            }
-        }
-        return Ok(());
-    }
     let instance = if (node["kind"] == "expand" || node.get("review_blocks").is_some())
         && (state["instance"].is_null() || state["instance"] == format!("driver-{attempt}"))
     {
         if state["instance"].is_null() {
             state["instance"] = json!(format!("driver-{attempt}"));
             graph["activity"][field(node, "id")?] = state.clone();
-            event(
+            evidence::activity_event(
                 graph,
                 "host",
                 if node["kind"] == "expand" {
@@ -74,6 +143,7 @@ pub(super) fn schedule(
         }
     }
     let context = instances::GraphRunContext {
+        authority: field(state, "authority")?,
         attempt: &attempt,
         bindings: &private,
         sources: &node["inputs"],
@@ -90,6 +160,7 @@ pub(super) fn schedule(
         state["requests"][field(&result, "port")?] = json!(request);
         AttemptStatus::PermissionRequired.write(state);
     } else {
+        state["bindings"] = bound.clone();
         AttemptStatus::Running.write(state);
         state["run"] = json!(attempt);
     }

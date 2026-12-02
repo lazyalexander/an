@@ -21,6 +21,10 @@ pub(crate) fn bridge_artifact(
     Ok(item)
 }
 
+pub(crate) fn artifact_binding(source: &str, item: &Value) -> Value {
+    serde_json::json!({"source":source,"revision":item["revision"],"tool":item["tool"],"call":item["call"]})
+}
+
 pub(super) fn input_bindings<'a>(
     args: &'a Value,
     manifest: &Value,

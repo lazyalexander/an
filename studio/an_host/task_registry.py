@@ -81,7 +81,7 @@ class TaskRegistry:
             and (self.directory / "closed" / key).is_file()
         )
 
-    def start(self, workspace, harness, text):
+    def start(self, workspace, harness, text, plan_review_required):
         """Create a workspace task whose first instruction is the person's sentence."""
         session = uuid.uuid4().hex
         selector = ["--harness", harness, "--session", session]
@@ -90,6 +90,8 @@ class TaskRegistry:
         turn = self.commands(["permission", "begin", "--task", created], {})[
             "controller"
         ]
+        if plan_review_required:
+            self.commands(["plan", "enable", "--task", created], {}, turn)
         self.commands(
             ["graph", "--task", created, "instruct"],
             {"text": text, "revision": 0},

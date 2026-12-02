@@ -44,7 +44,20 @@ def inventory(root, env):
 
 def prerequisites(check, root, env, image):
     reasons = []
+    stopped = False
+    if "container" in check["requires"] and shutil.which("container", path=env.get("PATH")):
+        try:
+            status = subprocess.run(["container", "system", "status"], cwd=root, env=env,
+                                    capture_output=True, text=True, timeout=20)
+            stopped = "not running" in (status.stdout + status.stderr).lower()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     for requirement in check["requires"]:
+        if stopped and requirement == "container":
+            reasons.append("Apple Container service is not running; run `container system start`")
+            continue
+        if stopped and (requirement == "image" or requirement.startswith("image:")):
+            continue
         tool = "cargo" if requirement == "an" else requirement
         if tool in TOOLS and not shutil.which(tool, path=env.get("PATH")):
             reasons.append(f"Missing executable: {tool}")

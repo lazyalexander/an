@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .settings import load
-from .client import connect
+from .client import connect, stop
 
 
 def main():
@@ -21,13 +21,14 @@ def main():
     commands.add_parser("start").add_argument("text")
     commands.add_parser("agent").add_argument("task_id")
     args = parser.parse_args()
+    if args.action == "stop":
+        stop(args.task, args.workspace, args.harness)
+        return
     request = connect(args.an, args.task, args.workspace, args.harness, load(args.config)["agent"])
     if args.action == "start":
         print(json.dumps(request("start", None, {"text": args.text})))
     elif args.action == "agent":
         print(json.dumps(request("host-agent", args.task_id, {})))
-    elif args.action == "stop":
-        request("host-stop", None, {})
 
 
 if __name__ == "__main__":

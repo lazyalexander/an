@@ -38,7 +38,7 @@
 ## 权限与兼容
 
 - `architecture.toml` 规定 provenance 经 CLI/MCP facade 进入，grant 与 inbox 有专属存储边界；`studio/architecture.toml` 规定 HTTP 层只依赖 an_host.client。新增操作登记到 host 白名单，controller 持 turn，agent 仅持委托 token。Rust core 保持通用，release 的键名、步骤名和块声明留在 examples。
-- 新 Studio 任务从创建即强制 review；附着旧任务须由 controller 显式启用并核对在途活动后才进入此流程。标志在服务端持久化，agent 无法关闭。覆盖 graph submit 的 CLI/MCP、直接 an_run/an_publish/an_handoff、可变 spool、外部 MCP 调用及内部扩图等旁路；首期仅允许已批的静态 run 图及 host 生成的评审/交付节点，其余可执行操作对该模式默认拒绝。retry、supersede 或新增节点需纳入新版本；旧 scope、一次性许可、直接 decision answer 均不能代替计划或发布收据。
+- 阶段 2 的工作区新任务默认沿用 scope 流程；可在 Studio 配置中设定 `agent.plan_review_required = true`，从创建时启用计划评审。阶段 4 交付评审界面后再切换默认值。附着旧任务须由 controller 显式启用并核对在途活动后才进入此流程。标志在服务端持久化，agent 无法关闭。覆盖 graph submit 的 CLI/MCP、直接 an_run/an_publish/an_handoff、可变 spool、外部 MCP 调用及内部扩图等旁路；首期仅允许已批的静态 run 图及 host 生成的评审/交付节点，其余可执行操作对该模式默认拒绝。retry、supersede 或新增节点需纳入新版本；旧 scope、一次性许可、直接 decision answer 均不能代替计划或发布收据。
 - 实际运行、数据流、预览、导出仍逐项核对 workspace policy、task grant、当前 authority 和不可变产物版本。在调度/发布生效点复核，覆盖授权变更、并发退回与重启。新指令使未消费旧批准过期；运行中收到改动后停止派发旧计划未启动步骤、冻结发布，记录已启动 attempt 的实际结果，允许新计划明确复用。
 
 ## 界面与原型对应
@@ -69,3 +69,16 @@
 - 运行中收到新指令时，已启动的步骤继续至结束，未启动的步骤停止派发，发布立即冻结。不提供“取消在途步骤”操作。
 - 每版计划都是完整的静态图。执行期间图不扩展；任何变更（包括 expand 原本会生成的节点）均须另提新版，由人重新评审。计划评审模式拒绝动态扩图。
 - 使用一个 Publish 按钮，同时表示“内容准确”和“批准发布”。按钮旁列出本次交付的全部文件、各自版本及目的地。
+
+## 第 2 期已知遗留问题（延期）
+
+- 旧版提交中仍待确认的面板，升级后无法通过 `an decision list` 列出或通过 `an decision answer` 回答（`src/graph/view.rs:95-99`）。
+- 已在运行的旧版 detached controller 的 runner 不发送 `authority`，新适配器会在唤醒时报错。应在连接时检测并提示重启（`examples/agents/codex_agent.py:63-66`）。
+- `stopped` 事件中 `cancelling` 的运行 ID 应按各自生产者的权限投影（`src/graph/control.rs:62`）。
+- 权限轮换后，同任务已发布的交付仍应提示可申请的证据类型（`src/graph/sources.rs:92-95`）。
+- 重放无 `reply_to` 的消息时，应在返回旧回执前检查原事件当前是否可见（`src/graph.rs:305-311`）。
+- **已解决**：运行中权限变化会使旧唤醒的 MCP 调用及等待失效。runner 终止旧进程，在新权限下为待处理事件启动独立的 Codex 会话（`src/permission.rs`、`studio/an_host/runner.py`、`examples/agents/codex_agent.py`）。
+- 文档保存失败后，界面仍显示 `saving`（`src/graph/scheduler.rs:117`）。
+- 节点可见性检查需要扫描提交事件，长历史下的性能尚未测试（`src/graph/view.rs:82`）。
+
+架构改进方案另行评审

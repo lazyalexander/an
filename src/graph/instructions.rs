@@ -30,7 +30,7 @@ pub(super) fn instruct(
     graph: &mut Value,
     args: &Value,
 ) -> Result<Value> {
-    permission::current(tx, task)?;
+    permission::controller(tx, task)?;
     ensure!(t["closed"] != true, "Task closed");
     let request: InstructionRequest = serde_json::from_value(args.clone())?;
     let text = &request.text;
@@ -40,6 +40,7 @@ pub(super) fn instruct(
     let seen = request.revision;
     let current = graph["revision"].as_u64().unwrap_or(0);
     ensure!(seen <= current, "Unknown graph revision");
+    super::scheduler::recover_deliveries(tx, task, graph)?;
     let received_cursor = graph["events"].as_array().map_or(0, Vec::len) as u64;
     let seen_cursor = args
         .get("seen_cursor")
@@ -87,6 +88,9 @@ pub(super) fn instruct(
         task,
         json!({"text":text,"seen_revision":seen,"revision":current,"stale":stale,"context":context,"authority":hash(canonical(&permission::stamp(tx,task)?).as_bytes())}),
     );
+    if t["plan_review_required"] == true {
+        super::plan::invalidate(tx, task, graph)?;
+    }
     put(tx, "graph", task, graph)?;
     let cursor = graph["events"].as_array().map_or(0, Vec::len);
     Ok(

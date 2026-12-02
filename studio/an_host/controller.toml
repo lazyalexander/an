@@ -1,3 +1,4 @@
 # Browser-callable graph operations. Privileged decisions have dedicated handlers.
 [studio]
-graph_actions = ["panel", "viewed", "draft", "respond", "open", "deliveries", "sources", "resume", "control", "instruct"]
+graph_actions = ["panel", "viewed", "draft", "respond", "open", "deliveries", "sources", "resume", "control", "instruct", "catalog", "conversation"]
+plan_actions = ["plan-show", "plan-history", "plan-review"]

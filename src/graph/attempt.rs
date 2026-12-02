@@ -104,6 +104,10 @@ impl AttemptStatus {
         }
     }
 
+    pub(super) fn unavailable(self) -> bool {
+        matches!(self, Self::Failed | Self::Cancelled | Self::Superseded)
+    }
+
     pub(super) fn can_retry(self, model: bool) -> bool {
         matches!(self, Self::Failed | Self::Cancelled) || (model && self == Self::Unknown)
     }

@@ -35,9 +35,11 @@ fn receipt_replay_and_frozen_graph_position() -> Result<()> {
     let mut db = db()?;
     let actor = access::test_controller("t");
     let tx = db.transaction()?;
+    crate::store::put(&tx, "task", "t", &json!({}))?;
+    crate::store::put(&tx, "turn", "t", &json!("epoch"))?;
     let batch = json!({"idempotency_key":"k","versions":[{"artifact":"a","expected":0,"kind":"decision","blocks":[{"id":"b","text":"x","original":true}]}]});
     let receipt = versions::commit(&tx, &actor, serde_json::from_value(batch)?)?;
-    history::proposed(&tx, "t", &receipt)?;
+    history::proposed(&tx, &actor, &receipt)?;
     let args = json!({"idempotency_key":"pick","artifact":"a","version":1,"choice":"accept","seen_cursor":1});
     let result = replay(&tx, &actor, "pick", "decide", &args, || {
         history::decide(&tx, &actor, serde_json::from_value(args.clone())?)
@@ -56,6 +58,48 @@ fn receipt_replay_and_frozen_graph_position() -> Result<()> {
         "decision_recorded"
     );
     tx.commit()?;
+    Ok(())
+}
+
+#[test]
+fn decision_sources_withhold_triggered_event_after_rotation() -> Result<()> {
+    let mut db = db()?;
+    let tx = db.transaction()?;
+    let actor = access::test_controller("t");
+    crate::store::put(&tx, "task", "t", &json!({}))?;
+    crate::store::put(&tx, "turn", "t", &json!("first"))?;
+    let batch = json!({"idempotency_key":"create","versions":[{"artifact":"d","expected":0,"kind":"decision",
+        "blocks":[{"id":"b","text":"decide","original":true}]}]});
+    let receipt = versions::commit(&tx, &actor, serde_json::from_value(batch)?)?;
+    history::proposed(&tx, &actor, &receipt)?;
+    let decision = history::decide(
+        &tx,
+        &actor,
+        serde_json::from_value(json!({
+            "artifact":"d","version":1,"choice":"accept","seen_cursor":1,"idempotency_key":"accept"
+        }))?,
+    )?;
+    let mut graph = crate::store::get(&tx, "graph", "t")?;
+    crate::graph::event(
+        &mut graph,
+        "host",
+        "running",
+        "job",
+        json!({
+        "decision_receipt":decision["id"],"authority":actor.graph_authority(&tx)?,"evidence":"private execution"}),
+    );
+    crate::store::put(&tx, "graph", "t", &graph)?;
+    let sources = || {
+        query::trace(
+            &tx,
+            &actor,
+            &json!({"artifact":"d","version":1,"block":"b"}),
+            query::Direction::Sources,
+        )
+    };
+    assert!(sources()?.to_string().contains("private execution"));
+    crate::store::put(&tx, "turn", "t", &json!("replacement"))?;
+    assert_eq!(sources()?["blocks"][0]["triggered"], json!([]));
     Ok(())
 }
 

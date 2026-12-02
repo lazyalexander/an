@@ -39,6 +39,8 @@ def load(override: Path | None = None) -> dict:
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"setting graph.{key} must be a positive integer")
     agent = config["agent"]
+    if not isinstance(agent["plan_review_required"], bool):
+        raise ValueError("setting agent.plan_review_required must be a boolean")
     command = agent["command"]
     if command is not None and (not isinstance(command, list) or not command
                                 or not all(isinstance(part, str) and part for part in command)):

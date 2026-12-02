@@ -84,6 +84,7 @@ struct Gateway {
     task: String,
     binding: Option<String>,
     bootstrap: bool,
+    agent_session: bool,
     builtins: BTreeMap<String, Tool>,
     routes: BTreeMap<String, Route>,
     peers: BTreeMap<String, Peer>,
@@ -134,6 +135,9 @@ impl Gateway {
             ));
         }
         if name == "an_provenance" && self.builtins.contains_key(name) {
+            if self.agent_session {
+                permission::current(&connect()?, &self.task)?;
+            }
             validate_builtin(&self.builtins[name].input_schema, &args)?;
             let action = args["action"]
                 .as_str()
@@ -421,6 +425,10 @@ impl ServerHandler for Gateway {
             .map_err(|e| ErrorData::invalid_request(e.to_string(), None))?;
         let mut tools = self.builtins.values().cloned().collect::<Vec<_>>();
         let db = connect().map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        if self.agent_session {
+            permission::current(&db, &self.task)
+                .map_err(|e| ErrorData::invalid_request(e.to_string(), None))?;
+        }
         let task = get(&db, "task", &self.task)
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         if task["plan_review_required"] == true {
@@ -452,9 +460,16 @@ impl ServerHandler for Gateway {
         req: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        Ok(self
-            .invoke(req)
-            .await
+        let result = self.invoke(req).await;
+        // A downstream call can finish after rotation. Check again before
+        // returning its data to the old wake.
+        let result = result.and_then(|value| {
+            if self.agent_session {
+                permission::current(&connect()?, &self.task)?;
+            }
+            Ok(value)
+        });
+        Ok(result
             .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(e.to_string())]))
             .into())
     }
@@ -484,9 +499,10 @@ pub async fn execute() -> Result<()> {
             if scoped {
                 crate::provenance::authenticate(&connect()?, &task)?;
             }
-            let bootstrap = !scoped
-                && env::var("AN_TURN").unwrap_or_default().is_empty()
-                && env::var("AN_AGENT_TOKEN").unwrap_or_default().is_empty();
+            let agent_session =
+                !scoped && !env::var("AN_AGENT_TOKEN").unwrap_or_default().is_empty();
+            let bootstrap =
+                !scoped && !agent_session && env::var("AN_TURN").unwrap_or_default().is_empty();
             if !bootstrap && !scoped {
                 crate::transfer::Transfer::recover()?;
                 crate::graph::wake(&task)?;
@@ -612,6 +628,7 @@ pub async fn execute() -> Result<()> {
                 task,
                 binding,
                 bootstrap,
+                agent_session,
                 builtins,
                 routes,
                 peers,

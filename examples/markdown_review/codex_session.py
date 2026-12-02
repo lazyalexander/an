@@ -84,8 +84,9 @@ def restricted_exec(directory, model_name):
 
 
 class Session:
-    def __init__(self, directory, binary, task, env, tools=TOOLS, model_name=MODEL):
+    def __init__(self, directory, binary, task, env, tools=TOOLS, model_name=MODEL, optional_tools=()):
         self.tools = set(tools)
+        self.optional_tools = set(optional_tools)
         self.work = directory / "agent"
         self.work.mkdir(exist_ok=True)
         home = directory / "codex"
@@ -106,7 +107,7 @@ class Session:
             "mcp_servers.an.command": str(binary),
             "mcp_servers.an.args": ["mcp", "--task", task],
             "mcp_servers.an.env_vars": ["AN_HOME", "AN_AGENT_TOKEN"],
-            "mcp_servers.an.enabled_tools": sorted(self.tools),
+            "mcp_servers.an.enabled_tools": sorted(self.tools | self.optional_tools),
             "mcp_servers.an.default_tools_approval_mode": "approve",
             "mcp_servers.an.required": True,
         }
@@ -119,9 +120,16 @@ class Session:
 
     def check_tools(self, directory):
         cache = directory / "tools.json"
-        expected = sorted({"mcp__an__" + name for name in self.tools})
-        if cache.exists() and set(expected) <= set(json.loads(cache.read_text())):
-            return  # preflight already passed for this tool set in this state dir
+        required = {"mcp__an__" + name for name in self.tools}
+        allowed = required | {"mcp__an__" + name for name in self.optional_tools} | {
+            "request_user_input",
+            "update_plan",
+            "list_mcp_resources",
+            "list_mcp_resource_templates",
+            "read_mcp_resource",
+        }
+        if cache.exists() and required <= set(json.loads(cache.read_text())) <= allowed:
+            return
         # Inspect the model-facing request produced by the installed CLI. The
         # probe has no provider credentials and never returns a model action.
         captured = []
@@ -166,15 +174,7 @@ class Session:
                 + probe.stdout.decode()[-1000:]
             )
         names = captured[0]
-        required = {"mcp__an__" + name for name in self.tools}
-        harmless = {
-            "request_user_input",
-            "update_plan",
-            "list_mcp_resources",
-            "list_mcp_resource_templates",
-            "read_mcp_resource",
-        }
-        if not required <= names or names - required - harmless:
+        if not required <= names <= allowed:
             raise RuntimeError("Unexpected model-visible tools: " + repr(sorted(names)))
         (directory / "tools.json").write_text(json.dumps(sorted(names)))
 

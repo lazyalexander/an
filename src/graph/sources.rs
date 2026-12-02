@@ -67,6 +67,32 @@ pub(super) fn read(
             json!({id:{"node":{"id":id,"kind":graph["nodes"][id]["kind"]},"execution":{"status":graph["activity"][id]["status"]}}}),
         );
     }
+    if action == "sources" && origin != task {
+        // Workspace publication makes the lineage discoverable. The origin's
+        // evidence still requires a separate grant for each requested type.
+        let mut trace = json!({});
+        for key in lineage(&graph, vec![id.to_owned()]) {
+            let node = &graph["nodes"][&key];
+            let state = &graph["activity"][&key];
+            let evidence = &state["evidence"];
+            let types: &[&str] = if node["kind"] == "model" {
+                &["input", "output"]
+            } else {
+                &["code", "work", "input", "log", "audit"]
+            };
+            let available: Vec<_> = types
+                .iter()
+                .filter(|kind| evidence[**kind].is_string())
+                .collect();
+            trace[&key] = json!({"node":{"id":node["id"],"kind":node["kind"]},
+                "execution":{"status":state["status"],"evidence":(!available.is_empty()).then(|| json!({"available":available}))}});
+        }
+        return Ok(trace);
+    }
+    if action == "sources" {
+        let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
+        view::project_graph(&tx, origin, &mut graph, &authority, 0)?;
+    }
     let mut trace = json!({});
     for key in lineage(&graph, vec![id.to_owned()]) {
         let node = &graph["nodes"][&key];
@@ -137,22 +163,6 @@ pub(super) fn read(
         };
         tx.commit()?;
         return Ok(result);
-    }
-    if origin != task {
-        for item in trace.as_object_mut().unwrap().values_mut() {
-            item.as_object_mut().unwrap().remove("events");
-            let state = &item["execution"];
-            let evidence = if item["node"]["kind"] == "model" {
-                let available: Vec<_> = ["input", "output"]
-                    .into_iter()
-                    .filter(|k| state["evidence"][*k].is_string())
-                    .collect();
-                Some(json!({"available":available}))
-            } else {
-                state["evidence"].get("run").map(|run| json!({"run":run}))
-            };
-            *item = json!({"node":{"id":item["node"]["id"],"kind":item["node"]["kind"]},"execution":{"status":state["status"],"evidence":evidence,"bindings":state["bindings"]}});
-        }
     }
     Ok(trace)
 }

@@ -174,7 +174,7 @@ fn dispatch(task: &str, action: &str, args: &Value, entry: Entry) -> Result<Valu
             replay(&tx, &actor, key, action, args, || {
                 let batch = versions::parse(args.clone())?;
                 let receipt = versions::commit(&tx, &actor, batch)?;
-                history::proposed(&tx, task, &receipt)?;
+                history::proposed(&tx, &actor, &receipt)?;
                 Ok(receipt)
             })?
         }

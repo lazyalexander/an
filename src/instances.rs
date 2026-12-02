@@ -9,11 +9,12 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 
 mod inputs;
-pub(crate) use inputs::bridge_artifact;
+pub(crate) use inputs::{artifact_binding, bridge_artifact};
 mod lifecycle;
 mod provision;
 pub(crate) mod records;
 mod runs;
+pub(crate) use runs::retire_unadmitted;
 mod submission;
 mod worker;
 
@@ -105,6 +106,7 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     dispatch_locked(&mut db, task, op, args, &lock)
 }
 pub(crate) struct GraphRunContext<'a> {
+    pub authority: &'a str,
     pub attempt: &'a str,
     pub bindings: &'a Value,
     pub sources: &'a Value,

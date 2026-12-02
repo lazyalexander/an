@@ -17,5 +17,7 @@ def task_view(graph, agent_status):
         }
     result["permissions"] = graph("requests", {}) if result["authorized"] else []
     result["deliveries"] = graph("deliveries", {})
+    if result["authorized"] and agent_status["state"] == "off":
+        agent_status = {"state": "waiting", "reason": "connection", "detail": "waiting for agent connection"}
     result["agent"] = agent_status
     return result
