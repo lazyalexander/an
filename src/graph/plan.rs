@@ -22,12 +22,12 @@ pub(super) fn visible_revision(
     if let Some(stamp) = receipt.get("authority") {
         return Ok(stamp == authority);
     }
-    let plan = get(
+    let plan = find(
         db,
         "plan_revision",
         &revision_key(task, &receipt["plan_revision"]),
     )?;
-    Ok(plan["context"]["authority"] == authority)
+    Ok(plan.is_some_and(|p| p["context"]["authority"] == authority))
 }
 
 pub(super) fn restore_proposal_links(
@@ -66,7 +66,7 @@ pub(super) fn latest_instruction<'a>(
         .context("Expected events")?
         .iter()
         .rev()
-        .find(|e| view::instruction_visible(e, authority)))
+        .find(|e| instruction_visible(e, authority)))
 }
 
 fn check_keys(args: &Value, keys: &[&str]) -> Result<()> {
@@ -233,7 +233,7 @@ pub fn execute(task: &str, op: &str, args: &Value) -> Result<Value> {
     let mut graph = find(&tx, "graph", task)?.unwrap_or_else(empty);
     let mut record = get(&tx, "task", task)?;
     if op == "history" {
-        return super::projections::read(&tx, task, &graph, op, args);
+        return super::projection::page(&tx, task, &graph, op, args);
     }
     if matches!(op, "show" | "plan_get") {
         let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
@@ -288,7 +288,7 @@ pub fn execute(task: &str, op: &str, args: &Value) -> Result<Value> {
             visible_revision(&tx, task, &prior["receipt"], &authority)?,
             "Plan receipt belongs to a previous authority"
         );
-        return Ok(prior["receipt"].clone());
+        return super::projection::plan_receipt(op, &prior["receipt"]);
     }
     let ctx = context(&tx, task, &record, &graph)?;
     let receipt = match op {

@@ -1,4 +1,4 @@
-use super::{control, deliveries, dispatch, sources, surfaces, view, wake};
+use super::{control, deliveries, dispatch, projection, sources, surfaces, wake};
 use crate::{
     instances,
     store::{connect, find, get},
@@ -27,11 +27,11 @@ pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
     let mut graph = find(&tx, "graph", task)?
         .unwrap_or(json!({"nodes":{},"revision":0,"events":[],"activity":{}}));
     match action {
-        "view" => view::task(&tx, task, &t, graph),
+        "view" => projection::task(&tx, task, &t, graph),
         "deliveries" => deliveries::list(&tx, task, &t),
-        "requests" => view::requests(&tx, task, &graph),
+        "requests" => projection::requests(&tx, task, &graph),
         "sources" | "evidence" => sources::read(tx, task, &t, graph, action, args),
-        "catalog" | "conversation" => super::projections::read(&tx, task, &graph, action, args),
+        "catalog" | "conversation" => projection::page(&tx, task, &graph, action, args),
         "instruct" => {
             let result = super::instructions::instruct(&tx, task, &t, &mut graph, args)?;
             tx.commit()?;

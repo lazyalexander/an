@@ -56,11 +56,28 @@ Claude 倾向一次性补齐旧标记；Codex 建议读旧格式时仅凭不可�
 | 步骤与范围 | 验收标准 | 对应第 2 期遗留 | 规模 |
 |---|---|---|---|
 | 1. 先在 `architecture.toml` 和 `tests/architecture.rs` 登记证据投影、图转换提交两条边界，同步 Python 严格 schema 与检查器。只为已有调用点登记例外，逐步删减。**已完成。** 按函数登记投影允许项 44 个、待移除 3 个，另按表达式限定 19 个内部、已投影或可直接返回的输出。转换提交允许项 29 个（含 11 个测试或基准建库函数）、待移除 6 个，另登记 35 个借用连接写入或转调写入助手的函数。 | 常规 CI 接受当前树；在未授权位置直接读出或序列化私有证据、单独提交图转换的负例分别被拒。文本检查用于对常见写法发出告警。第 2 步用封闭的响应类型约束可返回的数据，第 3 步用借用事务的 API 约束写入与提交的归属。 | 建立防线，此步不关闭行为缺陷。 | 1–2 天 |
-| 2. 先封 state 和事件，再迁其他读出口、回执重放；区分公开来源目录与受保护正文。 | 双轨测试覆盖混合生产者的停止事件、同任务已发布交付和无 `reply_to` 的同键重放；仅返回有权查看的 run ID、可申请类型或当前可见原事件的回执。 | 停止事件的 run ID、同任务来源类型、旧消息回执三项。 | 4–6 天 |
+| 2. **已完成。** `src/graph/projection` 在同一快照内构造 state、事件、view、wait、会话及计划历史页、请求、模型账本、来源目录、历史节点和消息、提交、计划回执。新建排队 attempt 单独记录 ID 的归属；旧库缺归属时只显示状态。已发布来源只列可申请类型，preview/log 继续按当前权限审批。证据投影允许项由 44 减至 37，待移除项由 3 减至 0。 | `closed_state_matches_previous_wire_for_owned_records` 核对旧响应及未知字段。`dual_registry_projection_is_identical_after_each_authority_rotation` 比较 turn、流策略、主机策略分别轮换后的实际读接口和历史位置。`test_dual_registry_wake_payload` 比较适配器 stdin 中的任务数据。 | 停止事件的 run ID、同任务来源类型、旧消息回执三项。 | 4–6 天 |
 | 3. 将模型待批、面板及交付的库内写入收进同一转换；补文档写入节点失败或取消时的状态传播，再拆运行预留与启动。 | 先对现状注入崩溃以检验重复请求候选；迁移后满足事务不变量。写入失败或取消后再推进并刷新，面板退出 `saving`，重启得到相同终态。 | 文档保存失败后一直显示 `saving`。 | 5–9 天，可按路径拆分 |
 | 4. 拆出 Ack；归并旧面板读取与回答的归属校验；在发布新 wire 字段前完成能力协商。 | 旧库中有可信提交凭据的 pending 面板可 list、answer 且只结算一次；不能证明的面板给出重新确认路径。新 client 连到缺 wake 权限能力的旧进程时即提示重启；兼容默认值可重连。 | 旧待确认面板、旧 detached controller 两项。 | 3–5 天 |
 | 5. 统一 Rust 事件判定、Studio 快照和 host 会话范围，切换 runner。 | 随机切页或暂停后恢复，待处理事项相同；在途撤权后旧 MCP 调用及 wait 失效，旧线程与迟到结果均不进入新会话。 | 已解决的在途撤权项作为回归，不重复计入待办。 | 4–6 天 |
-| 6. 测量节点定义的可见性扫描，再决定是否为定义版本及生产者建索引。扫描入口见 `src/graph/view.rs:89`。 | 固定节点数和查询页，在千条、万条提交或展开事件下记录查询耗时、扫描量及冷热结果；与第 1 步基线版本比较。若超出约定预算，索引须通过与旧扫描逐位置等价的权限测试，再复测。 | 节点可见性长历史性能未测。 | 基准 1–2 天，索引另估 |
+| 6. 测量节点定义的可见性扫描，再决定是否为定义版本及生产者建索引。扫描入口见 `src/graph/projection/visibility.rs` 的 `visible_definitions`。 | 固定节点数和查询页，在千条、万条提交或展开事件下记录查询耗时、扫描量及冷热结果；与第 1 步基线版本比较。若超出约定预算，索引须通过与旧扫描逐位置等价的权限测试，再复测。 | 节点可见性长历史性能未测。 | 基准 1–2 天，索引另估 |
+
+### 第 2 步的 Python 系统回归
+
+先用 `cargo build --offline` 更新系统测试调用的 CLI。验收入口 `python3 tests/acceptance.py --group system` 同时包含无容器用例与 Apple Container 用例。
+
+| 运行条件 | 验证项 |
+|---|---|
+| 无容器，`system` 组 | `--check provenance --check recorded-decisions --check notifications --check models --check registry-upgrade` 分别运行 `tests/provenance_mcp.py`、`recorded_decisions.py`、`decision_notifications.py`、`model_node_smoke.py` 和 `registry_upgrade_smoke.py`。 |
+| 无容器，独立运行 | `tests/instruction_context.py` 验证指令选区与撤权。`natural_interaction.py` 的 `model_scenario` 和 `harness_recovery.py` 的 downstream 场景也可单独运行。另运行 `tests/native_mcp_smoke.py` 和 `tests/bridge_mcp_smoke.py` 检查 MCP 宿主与下游通信，两者需要 Python MCP SDK。 |
+| Apple Container 与 minutes 示例镜像 | `--check reviews` 运行 `tests/spool_follow_up.py`，核对实际选块执行的绑定、隔离和交回。同一脚本调用 `single_review_approval.py`、`review_disclosure.py`、`parallel_reviews.py` 和 `stage_six_materials.py`。 |
+
+同样读取图投影的容器系统测试包括以下入口与场景文件（均在 `tests/` 下）。
+
+- `workspace_inbox.py` 调用 `execution_snapshot.py` 和 `workspace_mandate.py`，读取收件材料对应的图位置。
+- `harness_recovery.py` 通过 `harness_agent.py` 重连并读取答复。`natural_interaction.py` 调用 `interaction_history.py`，读取历史答复与交付。
+- `fixed_review.py`、`markdown_review_smoke.py` 和 `revision_gc_smoke.py` 读取实际运行的状态、权限请求或交付。
+- `instance_lifecycle.py` 中的 `apple_instance_capacity_smoke.py` 读取排队及恢复后的节点。`agent_trial.py` 的 minutes 与 release 场景还需要真实 agent。
 
 ## 明确不做的事
 
@@ -80,6 +97,15 @@ Claude 倾向一次性补齐旧标记；Codex 建议读旧格式时仅凭不可�
 - `prepare` + `Statement::execute` 的写入未追踪（同文件 `:234`）。
 - 内联模块中不带路径的同级调用未解析（同文件 `:301`）。
 - SQL 写入的 `kind` 未绑定到实际占位参数（同文件 `:239`）。
+
+## 第 2 步已知遗留（延期，不阻塞）
+
+第四轮审查无 P1。以下 P2 延期处理，均不泄露旧权限数据：
+
+- 历史事件中只有版本号的绑定按当前图尖端判断，追加无关事件后会从已返回的历史事件里消失；应按事件游标处的检查点解析（`src/graph/projection/producer.rs:276`）。
+- 模型后端返回的可选用量字段类型异常时，整份图状态读取失败；应单独解码并省略无效值（`src/graph/projection/mod.rs:113`）。
+- 同一权限下交付被取消重试后，确认面板冻结的目标在定义里消失；应按面板提交游标核对（`src/graph/projection/mod.rs:40`）。
+- 对话和计划历史分页会先为整段历史建执行索引；这两类页面不需要，应直接用锚定可见性检查（`src/graph/projection/pages.rs:48`）。
 
 ## 用户已定（2026-12-02）
 

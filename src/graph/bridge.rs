@@ -106,7 +106,7 @@ pub(super) fn accept(
         "host",
         "mcp_result",
         id,
-        json!({"attempt":attempt,"artifact":artifact,"call":item["call"]}),
+        json!({"attempt":attempt,"artifact":artifact,"call":item["call"],"revision":item["revision"]}),
     );
     Ok(())
 }

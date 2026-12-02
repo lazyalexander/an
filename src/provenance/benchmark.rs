@@ -58,6 +58,7 @@ fn projections() -> Result<()> {
     crate::store::put(&tx, "turn", "t", &json!("epoch"))?;
     documents(&tx, "t", "a", 8)?;
     tx.execute("INSERT INTO pv_point VALUES('t',256,1,NULL,NULL)", [])?;
+    let stamp = access::test_controller("t").graph_authority(&tx)?;
     for node in 0..32 {
         tx.execute("INSERT INTO pv_node VALUES('t',?,1)", [node.to_string()])?;
         for cursor in (1..=256).step_by(8) {
@@ -66,12 +67,24 @@ fn projections() -> Result<()> {
                 params![
                     node.to_string(),
                     cursor,
-                    json!({"node":node,"activity":{"attempt":cursor}}).to_string()
+                    json!({"node":{"id":node.to_string(),"kind":"run","outputs":["result"]},
+                        "activity":{"id":format!("run-{node}-{cursor}"),"attempt":cursor,"status":"done","authority":stamp},
+                        "driver":null}).to_string()
                 ],
             )?;
         }
     }
     tx.commit()?;
+    let snapshot = history::view(&db, &access::test_controller("t"), 256)?;
+    assert_eq!(snapshot["nodes"].as_object().unwrap().len(), 32);
+    for (id, node) in snapshot["nodes"].as_object().unwrap() {
+        assert_eq!(
+            node["node"],
+            json!({"id":id,"kind":"run","outputs":["result"]})
+        );
+        assert_eq!(node["activity"]["attempt"], 249);
+        assert_eq!(node["activity"]["status"], "done");
+    }
     for unrelated in [0, 50_000] {
         if unrelated > 0 {
             let tx = db.transaction()?;

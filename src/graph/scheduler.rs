@@ -158,7 +158,7 @@ pub(super) fn advance(
                 && state["authority"]
                     != json!(hash(canonical(&permission::stamp(db, task)?).as_bytes()))
             {
-                state = attempt::next(&state)?;
+                state = attempt::next(&state, &evidence::digest(&permission::stamp(db, task)?))?;
             }
             if state["status"] == "cancel_pending" {
                 let run = instances::dispatch_locked(
@@ -248,7 +248,8 @@ pub(super) fn advance(
                         state.clone(),
                     );
                     put(&tx, "graph", task, graph)?;
-                    state = attempt::next(&state)?;
+                    state =
+                        attempt::next(&state, &evidence::digest(&permission::stamp(&tx, task)?))?;
                     finished = true;
                 }
                 graph["activity"][id] = state.clone();

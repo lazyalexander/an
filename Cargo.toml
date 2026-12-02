@@ -4,7 +4,7 @@ version = "0.5.0"
 edition = "2021"
 description = "Task-scoped MCP gateway and OCI spool scheduler"
 license = "Apache-2.0"
-include = ["/src/**", "/config/an.json", "/tests/native_core.rs", "/LICENSE", "/README.md", "/Cargo.lock", "/clippy.toml"]
+include = ["/src/**", "/config/an.json", "/tests/native_core.rs", "/tests/native_core/**", "/LICENSE", "/README.md", "/Cargo.lock", "/clippy.toml"]
 autoexamples = false
 
 [dependencies]
@@ -23,6 +23,9 @@ yaml-rust2 = "0.11"
 tar = "0.4"
 libc = "0.2"
 regex = "1"
+
+[dev-dependencies]
+rusqlite = { version = "0.36", features = ["trace"] }
 
 [lints.clippy]
 disallowed_methods = "deny"

@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from an_host.client import connect, controller_directory
+from an_host.client import call, connect, controller_directory
 from orchestrator.config import load
 
 STUDIO = Path(__file__).resolve().parents[1]
@@ -83,7 +83,12 @@ def test_legacy_detached_controller_reconnect_and_stop(tmp_path, monkeypatch, sc
         with server.stdin:
             json.dump(options, server.stdin)
         deadline = time.monotonic() + 5
-        while not (directory / "socket").exists():
+        while True:
+            try:
+                call(directory, dict(action="connect", options=options))
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                pass
             if server.poll() is not None or time.monotonic() >= deadline:
                 pytest.fail("Detached controller did not start")
             time.sleep(.02)
@@ -323,3 +328,17 @@ process.stdout.write(elements["agent-state"].textContent);
     output = subprocess.check_output(["node", "-e", script], cwd=graph_dir, text=True,
                                      input=json.dumps({"view": view, "strings": strings(load()["locale"])["graph"]}))
     assert output == "等待 Agent 连接"
+
+
+def test_evidence_request_label_includes_selected_delivery_and_public_source():
+    graph_dir = STUDIO / "orchestrator/macro/graph"
+    script = """
+const fs = require("node:fs"), vm = require("node:vm");
+const context = {location: {hash: ""}, document: {getElementById: () => ({})},
+    sessionStorage: {getItem() {}}, fetch: () => new Promise(() => {})};
+vm.runInNewContext(fs.readFileSync("graph.js", "utf8"), context);
+process.stdout.write(context.permissionScope({operation:"preview", evidence_type:"output",
+    source:"editor", delivery:"selected"}));
+"""
+    label = subprocess.check_output(["node", "-e", script], cwd=graph_dir, text=True)
+    assert label == "selected / editor / output"

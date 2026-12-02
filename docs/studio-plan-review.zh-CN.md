@@ -70,15 +70,15 @@
 - 每版计划都是完整的静态图。执行期间图不扩展；任何变更（包括 expand 原本会生成的节点）均须另提新版，由人重新评审。计划评审模式拒绝动态扩图。
 - 使用一个 Publish 按钮，同时表示“内容准确”和“批准发布”。按钮旁列出本次交付的全部文件、各自版本及目的地。
 
-## 第 2 期已知遗留问题（延期）
+## 第 2 期已知遗留问题
 
-- 旧版提交中仍待确认的面板，升级后无法通过 `an decision list` 列出或通过 `an decision answer` 回答（`src/graph/view.rs:95-99`）。
+- 旧版提交中仍待确认的面板，升级后无法通过 `an decision list` 列出或通过 `an decision answer` 回答（`src/graph/projection/visibility.rs` 的 `visible_definitions`）。
 - 已在运行的旧版 detached controller 的 runner 不发送 `authority`，新适配器会在唤醒时报错。应在连接时检测并提示重启（`examples/agents/codex_agent.py:63-66`）。
-- `stopped` 事件中 `cancelling` 的运行 ID 应按各自生产者的权限投影（`src/graph/control.rs:62`）。
-- 权限轮换后，同任务已发布的交付仍应提示可申请的证据类型（`src/graph/sources.rs:92-95`）。
-- 重放无 `reply_to` 的消息时，应在返回旧回执前检查原事件当前是否可见（`src/graph.rs:305-311`）。
+- **已解决（加固第 2 步）。** 停止回执、当前事件与历史事件按每个 run 的任务与生产权限筛选 ID，实际取消覆盖全部目标。回归用例 `stopped_run_ids_follow_each_producer_in_receipt_state_and_history`。
+- **已解决（加固第 2 步）。** 同任务已发布交付在权限轮换后仍列出可申请类型，查看证据正文时重新检查 preview/log 权限。回归用例 `same_task_published_source_types_survive_rotation`。
+- **已解决（加固第 2 步）。** 重放无 `reply_to` 的消息时，按回执游标核验原消息当前可见性。回归用例 `message_replay_without_reply_to_requires_visible_original`。
 - **已解决**：运行中权限变化会使旧唤醒的 MCP 调用及等待失效。runner 终止旧进程，在新权限下为待处理事件启动独立的 Codex 会话（`src/permission.rs`、`studio/an_host/runner.py`、`examples/agents/codex_agent.py`）。
 - 文档保存失败后，界面仍显示 `saving`（`src/graph/scheduler.rs:117`）。
-- 节点可见性检查需要扫描提交事件，长历史下的性能尚未测试（`src/graph/view.rs:82`）。
+- 节点可见性检查需要扫描提交事件，长历史下的性能尚未测试（`src/graph/projection/visibility.rs` 的 `visible_definitions`）。
 
 架构改进方案另行评审

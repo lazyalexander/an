@@ -421,7 +421,8 @@ fn run_recovery_preserves_full_mcp_result_binding() -> Result<()> {
             &db,
             "graph",
             "t",
-            &json!({"revision":1,"events":[],
+            &json!({"revision":1,"events":[{"cursor":1,"kind":"mcp_result","actor":"host","node":"answer",
+            "data":{"authority":authority,"artifact":source,"call":"call-1"}}],
             "nodes":{"consumer":{"id":"consumer","kind":"run","inputs":inputs}},
             "activity":{"consumer":activity}}),
         )?;
@@ -431,5 +432,55 @@ fn run_recovery_preserves_full_mcp_result_binding() -> Result<()> {
             expected
         );
     }
+    Ok(())
+}
+
+#[test]
+fn repeated_stop_includes_direct_runs_and_leaves_other_tasks_alone() -> Result<()> {
+    if std::env::var_os("AN_DIRECT_FIXTURE").is_none() {
+        let directory = std::env::temp_dir().join(uid());
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "instances::tests::repeated_stop_includes_direct_runs_and_leaves_other_tasks_alone",
+            ])
+            .env("AN_DIRECT_FIXTURE", "1")
+            .env("AN_HOME", &directory)
+            .env("AN_TURN", "owner")
+            .env("AN_TEST_CONTAINER", "/usr/bin/false")
+            .status()?;
+        fs::remove_dir_all(directory)?;
+        ensure!(status.success(), "Direct-run stop fixture failed");
+        return Ok(());
+    }
+    let mut db = connect()?;
+    let task = json!({"work":{"demo":"work"}});
+    put(&db, "task", "t", &task)?;
+    put(&db, "turn", "t", &json!("owner"))?;
+    let mut instance = json!({"id":"i","name":"an-i","task":"t","spool":"demo","status":"running","intent":"load"});
+    let args = json!({"argv":["run"]});
+    let direct = submit(
+        &mut db,
+        "t",
+        &task,
+        &mut instance,
+        (&args).into(),
+        &json!({}),
+        |_, _| Command::new("/usr/bin/true").spawn(),
+    )?;
+    for (id, task) in [("independent", "other"), ("legacy", "t")] {
+        put(
+            &db,
+            "run",
+            id,
+            &json!({"id":id,"status":"running","task":task}),
+        )?;
+    }
+    for _ in 0..2 {
+        let receipt = crate::graph::host("t", "control", &json!({"action":"stop"}))?;
+        assert_eq!(receipt["cancelling"], json!([direct]));
+        assert_eq!(get(&db, "run", "legacy")?["status"], "cancel_pending");
+    }
+    assert_eq!(get(&db, "run", "independent")?["status"], "running");
     Ok(())
 }

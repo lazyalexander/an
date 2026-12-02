@@ -386,23 +386,6 @@ fn approved_output(db: &Connection, card: &Value, index: usize, actual: &Value) 
 }
 
 /// A resumed agent needs the reviewed routes to propose just the missing flows.
-pub fn scope_summary(db: &Connection, task: &str) -> Result<Vec<Value>> {
-    let active = show(db, task)?;
-    if active["turn_scope"] != true {
-        return Ok(Vec::new());
-    }
-    Ok(active["previous"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .chain(std::iter::once(&active))
-        .map(|c| {
-            json!({"id":c["id"],"instruction_cursor":c["instruction_cursor"],
-            "status":c["status"],"routes":c["routes"],"decisions":c["decisions"]})
-        })
-        .collect())
-}
-
 pub fn public(mut card: Value) -> Value {
     if let Some(row) = card.as_object_mut() {
         row.remove("stamp");

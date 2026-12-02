@@ -12,18 +12,16 @@ mod host;
 mod instructions;
 pub mod model;
 pub(crate) mod plan;
-mod projections;
+mod projection;
 mod reference;
 pub(crate) use reference::ArtifactRef;
 mod scheduler;
 mod sources;
 mod surfaces;
-mod view;
-pub(crate) use view::{
-    instruction_visible, project_activity, project_definition, stored_event_visible,
-    visible_definitions,
+pub(crate) use projection::{
+    historical_event, historical_node, instruction_visible, visible_definitions, DecisionStatus,
+    Event, History, HistoryPosition, ProducerSnapshot,
 };
-mod wait;
 pub(crate) use sources::lineage;
 mod validation;
 
@@ -51,6 +49,10 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("Expected {key}"))
 }
 
+fn revision_number(graph: &Value) -> Result<u64> {
+    graph["revision"].as_u64().context("Invalid graph revision")
+}
+
 pub(crate) fn empty() -> Value {
     json!({"revision":0,"nodes":{},"activity":{},"events":[]})
 }
@@ -65,37 +67,15 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     if matches!(op, "graph_state" | "graph_wait") {
         tx.commit()?;
         advance(&mut db, task, &mut graph, &lock)?;
-        if op == "graph_wait" {
-            let tx = db.transaction()?;
-            permission::current(&tx, task)?;
-            return wait::snapshot(&tx, task, &graph, args["after"].as_u64().unwrap_or(0));
-        }
-        let after = args["after"].as_u64().unwrap_or(0);
-        graph["cursor"] = json!(graph["events"].as_array().unwrap().len());
         let tx = db.transaction()?;
-        let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
-        if permission::controller(&tx, task).is_ok() {
-            // Control survives rotation. The stopped event's payload keeps its producer stamp.
-            graph["stop_cursor"] = graph["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|e| e["actor"] == "user" && e["kind"] == "stopped")
-                .map_or(json!(0), |e| e["cursor"].clone());
-        }
-        graph["authority"] = json!(authority);
-        view::project_graph(&tx, task, &mut graph, &authority, after)?;
-        if graph["plan"].is_object()
-            && !plan::visible_revision(&tx, task, &graph["plan"], &authority)?
-        {
-            graph["plan"] = plan::withheld_revision(&graph["plan"]);
-        }
-        graph["plan_review_required"] =
-            json!(get(&tx, "task", task)?["plan_review_required"] == true);
-        graph["model_calls"] = json!(model::history(&tx, task, &authority)?);
-        graph["turn_scopes"] = json!(crate::intent::scope_summary(&tx, task)?);
-        return Ok(graph);
+        let graph = find(&tx, "graph", task)?.unwrap_or_else(empty);
+        let after = args["after"].as_u64().unwrap_or(0);
+        let response = if op == "graph_wait" {
+            projection::wait(&tx, task, &graph, after)
+        } else {
+            projection::state(&tx, task, &graph, after)
+        }?;
+        return Ok(response);
     }
     if op == "graph_say" {
         let receipt = say(&tx, task, &mut graph, args)?;
@@ -106,17 +86,14 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     let key = canonical(&json!([task, field(args, "idempotency_key")?]));
     if let Some(prior) = find(&tx, "graph_submission", &key)? {
         ensure!(
-            prior["args"] == *args,
-            "Idempotency key reused with different content"
-        );
-        ensure!(
             record["plan_review_required"] != true || prior["plan_reviewed"] == true,
             "{}",
             plan::REQUIRED
         );
+        let receipt = projection::replay_submission(&tx, task, &graph, &prior, args)?;
         tx.commit()?;
         advance(&mut db, task, &mut graph, &lock)?;
-        return Ok(prior["receipt"].clone());
+        return Ok(receipt);
     }
     if record["plan_review_required"] == true {
         plan::consume(&tx, task, &record, &mut graph, args)?;
@@ -138,7 +115,8 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
         );
     }
     if args["base_revision"] != graph["revision"] {
-        return Ok(json!({"status":"conflict","revision":graph["revision"]}));
+        let revision = revision_number(&graph)?;
+        return projection::position_receipt(revision, None, Some("conflict"));
     }
     let additions = args["nodes"].as_array().context("Expected nodes")?;
     let retry: Vec<String> =
@@ -163,7 +141,7 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
             AttemptStatus::of(state).can_retry(is_model),
             "Expected settled failed attempt"
         );
-        *state = attempt::next(state)?;
+        *state = attempt::next(state, &evidence::digest(&permission::stamp(&tx, task)?))?;
     }
     for id in supersede {
         let state = &mut graph["activity"][&id];
@@ -181,10 +159,14 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
         bridge::accept(&tx, task, &record, &mut graph, result)?;
     }
     append_nodes(&tx, task, &record, &mut graph, additions, None)?;
-    let rev = graph["revision"].as_u64().unwrap();
+    let rev = revision_number(&graph)?;
     let events = graph["events"].as_array_mut().unwrap();
     let cursor = events.len() + 1;
-    let mut submission = json!({"cursor":cursor,"time_ms":now_ms(),"actor":"agent","kind":"submitted","data":{"authority":evidence::digest(&permission::stamp(&tx, task)? )},"revision":rev,"retry":args["retry"],"supersede":args["supersede"],"nodes":additions.iter().map(|n|&n["id"]).collect::<Vec<_>>()});
+    let members = additions
+        .iter()
+        .map(|node| field(node, "id"))
+        .collect::<Result<Vec<_>>>()?;
+    let mut submission = json!({"cursor":cursor,"time_ms":now_ms(),"actor":"agent","kind":"submitted","data":{"authority":evidence::digest(&permission::stamp(&tx, task)? )},"revision":rev,"retry":args["retry"],"supersede":args["supersede"],"nodes":members});
     if record["plan_review_required"] == true {
         submission["plan_revision"] = args["plan_revision"].clone();
     }
@@ -200,7 +182,7 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
         submission["decision_receipt"] = cause.clone();
     }
     events.push(submission);
-    let receipt = json!({"revision":rev,"cursor":cursor,"status":"accepted"});
+    let receipt = projection::position_receipt(rev, Some(cursor as u64), Some("accepted"))?;
     put(&tx, "graph", task, &graph)?;
     let mut submission_record = json!({"args":args,"receipt":receipt});
     if record["plan_review_required"] == true {
@@ -282,10 +264,10 @@ fn say(tx: &Connection, task: &str, graph: &mut Value, args: &Value) -> Result<V
     if let Some(cursor) = args.get("delivery_cursor") {
         ensure!(
             purpose == "result"
-                && view::delivery_visible(
+                && projection::delivery_visible(
                     tx,
                     task,
-                    view::event_at(events, cursor).unwrap_or(&Value::Null),
+                    projection::event_at(events, cursor).unwrap_or(&Value::Null),
                     &authority
                 )?,
             "Expected a delivered event cursor for a result"
@@ -295,8 +277,8 @@ fn say(tx: &Connection, task: &str, graph: &mut Value, args: &Value) -> Result<V
         None | Some(Value::Null) => Value::Null,
         Some(cursor) => {
             ensure!(
-                view::event_at(events, cursor)
-                    .is_some_and(|e| view::instruction_visible(e, &authority)),
+                projection::event_at(events, cursor)
+                    .is_some_and(|e| projection::instruction_visible(e, &authority)),
                 "reply_to must name a current instruction"
             );
             cursor.clone()
@@ -304,13 +286,11 @@ fn say(tx: &Connection, task: &str, graph: &mut Value, args: &Value) -> Result<V
     };
     let key = canonical(&json!([task, "say", field(args, "idempotency_key")?]));
     if let Some(prior) = find(tx, "graph_message", &key)? {
-        ensure!(
-            prior["args"] == *args,
-            "Idempotency key reused with different content"
-        );
-        return Ok(prior["receipt"].clone());
+        let receipt = projection::replay_message(tx, task, events, &prior, args, &authority)?;
+        return Ok(receipt);
     }
-    let revision = graph["revision"].clone();
+    let revision = revision_number(graph)?;
+    let cursor = events.len() as u64 + 1;
     event(
         graph,
         "agent",
@@ -319,8 +299,7 @@ fn say(tx: &Connection, task: &str, graph: &mut Value, args: &Value) -> Result<V
         json!({"text":text,"purpose":purpose,"delivery_cursor":args["delivery_cursor"],"reply_to":reply_to,"revision":revision,"authority":authority}),
     );
     put(tx, "graph", task, graph)?;
-    let receipt =
-        json!({"cursor":graph["events"].as_array().map_or(0, Vec::len),"revision":revision});
+    let receipt = projection::position_receipt(revision, Some(cursor), None)?;
     put(
         tx,
         "graph_message",

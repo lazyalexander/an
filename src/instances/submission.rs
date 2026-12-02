@@ -280,6 +280,10 @@ pub(super) fn submit(
         .open(dir.join("lease"))?;
     lease.lock()?;
     let mut r = json!({"inputs":named,"id":id,"instance":i["id"],"task":task,"spool":spool,"work":t["work"][spool],"argv":argv,"input":inp,"source":args["input"],"outputs":outputs,"editable":editable,"status":RunStatus::Running,"input_stamp":input_stamp});
+    if input_stamp.is_null() && permission::current(&tx, task).is_ok() {
+        let stamp = permission::stamp(&tx, task)?;
+        r["creation_authority"] = json!(hash(canonical(&stamp).as_bytes()));
+    }
     if crate::manifest::operations::fixed(manifest) {
         r["operation"] = args["operation"].clone();
         r["parameters"] = args["parameters"].clone();

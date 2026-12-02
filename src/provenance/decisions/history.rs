@@ -26,8 +26,13 @@ pub fn view(db: &Connection, actor: &Actor, cursor: u64) -> Result<Value> {
         "Graph position outside authority"
     );
     let rev = revision(db, &actor.task, cursor)?;
+    let position = graph::HistoryPosition {
+        task: &actor.task,
+        cursor,
+        revision: rev,
+    };
     if actor.grant.is_some() {
-        return Ok(json!({"task":actor.task,"cursor":cursor,"revision":rev}));
+        return Ok(serde_json::to_value(position)?);
     }
     let authority = actor.graph_authority(db)?;
     let graph = find(db, "graph", &actor.task)?.unwrap_or_default();
@@ -35,38 +40,67 @@ pub fn view(db: &Connection, actor: &Actor, cursor: u64) -> Result<Value> {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
+    let end = events.partition_point(|e| e["cursor"].as_u64().is_some_and(|n| n <= cursor));
+    let events = &events[..end];
     let visible = graph::visible_definitions(db, &actor.task, events, &authority)?;
     let mut stmt = db.prepare(include_str!("history.sql"))?;
     let mut rows = stmt.query(params![actor.task, cursor])?;
-    let mut nodes = json!({});
+    let mut ids = Vec::new();
+    let mut checkpoint = json!({"nodes":{},"activity":{},"drivers":{}});
     while let Some(r) = rows.next()? {
         let mut node: Value = serde_json::from_str(&r.get::<_, String>(1)?)?;
-        graph::project_activity(db, &actor.task, &mut node["activity"], Some(&authority))?;
         let id: String = r.get(0)?;
-        graph::project_definition(&mut node["node"], visible.contains(&id));
-        nodes[id] = node;
+        checkpoint["nodes"][&id] = node["node"].take();
+        checkpoint["activity"][&id] = node["activity"].take();
+        checkpoint["drivers"][&id] = node["driver"].take();
+        ids.push(id);
+    }
+    let snapshot = graph::ProducerSnapshot::new(db, &actor.task, &checkpoint, events, &authority)?;
+    let mut nodes = std::collections::BTreeMap::new();
+    for id in ids {
+        let projected = graph::historical_node(&snapshot, &id, visible.contains(&id), cursor)?;
+        nodes.insert(id, projected);
     }
     let (control, event): (Option<String>, Option<String>) = db.query_row(
         "SELECT control,event FROM pv_point WHERE task=? AND cursor=?",
         params![actor.task, cursor],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let mut event: Value = event
+    let event: Value = event
         .map(|s| serde_json::from_str(&s))
         .transpose()?
         .unwrap_or_default();
-    if !graph::stored_event_visible(db, &actor.task, &event, &authority)? {
-        event = Value::Null;
-    }
-    let mut choices=db.prepare("SELECT v.artifact,v.version,CASE WHEN json_extract(c.body,'$.task')=?1 AND
-        json_extract(c.body,'$.accepted.cursor')<=?2 THEN json_extract(c.body,'$.choice') ELSE 'proposed' END
-        FROM pv_version v JOIN pv_artifact a ON a.id=v.artifact LEFT JOIN pv_choice c USING(artifact,version)
-        WHERE a.kind='decision' AND v.task=?1 AND v.registered_cursor<=?2 ORDER BY v.artifact,v.version")?;
-    let decisions=choices.query_map(params![actor.task,cursor],|r|Ok(json!({"artifact":r.get::<_,String>(0)?,"version":r.get::<_,u64>(1)?,"state":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(
-        json!({"decisions":decisions,"task":actor.task,"cursor":cursor,"revision":rev,"nodes":nodes,"control":control,
-        "event":event}),
-    )
+    let event = graph::historical_event(&snapshot, &event)?;
+    let mut choices=db.prepare(
+        "SELECT v.artifact, v.version, CASE WHEN choice.cursor<=?2
+         AND json_extract(choice.event,'$.kind')='decision_recorded'
+         AND json_extract(choice.event,'$.data.authority')=?3 THEN json_extract(c.body,'$.choice')
+         ELSE 'proposed' END
+         FROM pv_version v JOIN pv_artifact a ON a.id=v.artifact
+         JOIN pv_point registered ON registered.task=v.task AND registered.cursor=v.registered_cursor
+         LEFT JOIN pv_choice c USING(artifact,version)
+         LEFT JOIN pv_point choice ON choice.task=v.task AND choice.task=json_extract(c.body,'$.task')
+             AND choice.cursor=json_extract(c.body,'$.accepted.cursor')
+         WHERE a.kind='decision' AND v.task=?1 AND v.registered_cursor<=?2
+             AND json_extract(registered.event,'$.kind')='versions_registered'
+             AND json_extract(registered.event,'$.data.authority')=?3 ORDER BY v.artifact,v.version"
+    )?;
+    let decisions = choices
+        .query_map(params![actor.task, cursor, authority], |r| {
+            Ok(graph::DecisionStatus {
+                artifact: r.get(0)?,
+                version: r.get(1)?,
+                state: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(serde_json::to_value(graph::History {
+        position,
+        nodes,
+        control,
+        event,
+        decisions,
+    })?)
 }
 
 pub fn decide(tx: &Transaction, actor: &Actor, decision: Decision) -> Result<Value> {

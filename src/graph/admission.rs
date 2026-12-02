@@ -45,8 +45,9 @@ pub(super) fn append_nodes(
         let actions = confirmation::declare(db, task, graph, &graph["nodes"][id])?;
         graph["nodes"][id]["actions"] = actions;
     }
+    let owner = evidence::digest(&permission::stamp(db, task)?);
     for node in additions {
-        graph["activity"][field(node, "id")?] = attempt::queued(1);
+        graph["activity"][field(node, "id")?] = attempt::queued(1, &owner);
     }
     graph["revision"] = json!(graph["revision"].as_u64().unwrap() + 1);
     Ok(())
@@ -155,6 +156,7 @@ pub(super) fn validate_nodes(
             );
         }
         let stored = resolve_panel(db, record, node)?;
+        projection::validate_node(&stored)?;
         nodes.insert(id.to_owned(), stored);
     }
     validate(nodes)

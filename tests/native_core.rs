@@ -569,7 +569,7 @@ fn rotated_model_call_ledger_keeps_status_and_withholds_evidence() {
         .graph("instruct", json!({"text":"evaluate","revision":0}))
         .unwrap();
     let call = json!({"authority":receipt["authority"],"task":"task","node":"model","state":"completed",
-        "input":"previous-model-input","output":"previous-model-output"});
+        "input":"panel","bindings":{"request":{"source":"package","revision":"panel"}},"output":"previous-model-output"});
     f.insert("model_call", "attempt", call.clone());
     assert_eq!(
         f.graph("state", json!({})).unwrap()["model_calls"],
@@ -914,7 +914,7 @@ fn stop_requests_cancellation_of_running_work() {
     f.insert(
         "run",
         "live",
-        json!({"id":"live","task":"task","status":"running","spool":"demo"}),
+        json!({"id":"live","task":"task","status":"running","spool":"demo","input_stamp":["active","legacy","legacy"]}),
     );
     f.insert(
         "graph",
@@ -1717,24 +1717,6 @@ fn pause_gates_direct_load_and_both_run_selectors_before_reservation() {
 }
 
 #[test]
-fn repeated_stop_includes_direct_runs_and_leaves_other_tasks_alone() {
-    let f = Fixture::graph_task();
-    for (task, id) in [("task", "direct"), ("other", "independent")] {
-        f.insert("run", id, json!({"id":id,"task":task,"status":"running"}));
-    }
-    for _ in 0..2 {
-        let stopped = f.graph("control", json!({"action":"stop"})).unwrap();
-        assert_eq!(stopped["cancelling"], json!(["direct"]));
-        assert_eq!(
-            f.call(&["status", "--task", "task", "direct"])["status"],
-            "cancel_pending"
-        );
-    }
-    let status:String=f.db.query_row("SELECT json_extract(body,'$.status') FROM objects WHERE kind='run' AND id='independent'",[],|r|r.get(0)).unwrap();
-    assert_eq!(status, "running");
-}
-
-#[test]
 fn submission_records_only_an_authorized_instruction_and_replays_once() {
     let f = Fixture::graph_task();
     f.graph("control", json!({"action":"pause"})).unwrap();
@@ -1855,7 +1837,7 @@ fn stop_reconciles_idle_instance_for_an_indeterminate_attempt() {
     f.insert(
         "run",
         "attempt",
-        json!({"id":"attempt","instance":"idle","task":"task","status":"unknown"}),
+        json!({"id":"attempt","instance":"idle","task":"task","status":"unknown","input_stamp":["active","legacy","legacy"]}),
     );
     f.insert(
         "graph",
@@ -2224,12 +2206,14 @@ fn invalid_cleanup_target_preserves_durable_attempt_and_events() {
         json!("running"),
     ] {
         let graph = json!({"revision":1,"nodes":{"job":{"id":"job","kind":"expand","spool":"demo"}},
-            "events":[],"activity":{"job":{"id":"attempt","status":"cleanup_pending","after_cleanup":target,"extension":{"keep":true}}}});
+            "events":[],"activity":{"job":{"id":"private-attempt","status":"cleanup_pending","after_cleanup":target,"extension":{"keep":true}}}});
         f.insert("graph", "task", graph.clone());
         for _ in 0..2 {
             let error = f.graph("state", json!({})).unwrap_err();
             assert!(
-                error.contains("job") && error.contains("attempt"),
+                error.contains("job")
+                    && error.contains("Invalid cleanup target")
+                    && !error.contains("private-attempt"),
                 "{error}"
             );
             let saved: String =
@@ -3267,6 +3251,9 @@ impl Fixture {
 #[test]
 fn polling_inflight_run_keeps_committed_input_stamp_and_bindings() {
     let mut f = Fixture::graph_task();
+    let mut task = f.stored("task", "task");
+    task["inputs"]["package"] = json!("old-file");
+    f.insert("task", "task", task);
     let mut run = json!({"id":"old-log","task":"task","status":"running","input_stamp":["active","legacy","legacy"],
         "inputs":{"file":"package"},"bound_inputs":{"file":{"revision":"old-file"}},"input":"old-input","argv":["old-command"]});
     f.insert("run", "old-log", run.clone());
@@ -3696,3 +3683,6 @@ fn legacy_submission_history_follows_instruction_authority() {
         );
     }
 }
+
+#[path = "native_core/projection.rs"]
+mod graph_projection;

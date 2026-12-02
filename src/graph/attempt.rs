@@ -39,7 +39,7 @@ impl CleanupTarget {
             Some("failed") => Ok(Self::Failed),
             Some("cancelled") => Ok(Self::Cancelled),
             Some("authorization_expired") => Ok(Self::AuthorizationExpired),
-            _ => anyhow::bail!("Invalid cleanup target for attempt {}", activity["id"]),
+            _ => anyhow::bail!("Invalid cleanup target"),
         }
     }
 
@@ -67,16 +67,16 @@ pub(super) fn defer_cleanup(activity: &mut Value, target: AttemptStatus) -> Resu
     Ok(())
 }
 
-pub(super) fn queued(number: u64) -> Value {
-    json!({"id":uid(), "attempt":number, "status":AttemptStatus::Queued})
+pub(super) fn queued(number: u64, owner: &Value) -> Value {
+    json!({"id":uid(), "attempt":number, "status":AttemptStatus::Queued,"identity_authority":owner})
 }
 
-pub(super) fn next(activity: &Value) -> Result<Value> {
+pub(super) fn next(activity: &Value, owner: &Value) -> Result<Value> {
     let number = activity["attempt"]
         .as_u64()
         .and_then(|n| n.checked_add(1))
         .context("Invalid graph attempt number")?;
-    Ok(queued(number))
+    Ok(queued(number, owner))
 }
 
 impl AttemptStatus {

@@ -46,13 +46,36 @@ pub fn trace(db: &Connection, actor: &Actor, args: &Value, direction: Direction)
     let mut visited = BTreeSet::new();
     let mut blocks = Vec::new();
     let mut edges = Vec::new();
+    let checkpoint = std::cell::OnceCell::new();
+    let mut snapshot = None;
+    let mut project_event = |event: &Value| {
+        if checkpoint.get().is_none() {
+            let data = (
+                crate::store::find(db, "graph", &actor.task)?.unwrap_or_default(),
+                actor.graph_authority(db)?,
+            );
+            checkpoint.set(data).expect("first checkpoint read");
+        }
+        let graph = checkpoint.get().expect("initialized checkpoint");
+        let reader = match &snapshot {
+            Some(reader) => reader,
+            None => snapshot.insert(crate::graph::ProducerSnapshot::new(
+                db,
+                &actor.task,
+                &graph.0,
+                graph.0["events"].as_array().map_or(&[][..], Vec::as_slice),
+                &graph.1,
+            )?),
+        };
+        crate::graph::historical_event(reader, event)
+    };
     let mut neighbors = db.prepare(direction.query())?;
     while let Some(endpoint) = pending.pop_front() {
         if !visited.insert(endpoint.clone()) {
             continue;
         }
         ensure!(can_read(db, actor, &endpoint)?, "Block unavailable");
-        blocks.push(describe(db, actor, &endpoint)?);
+        blocks.push(describe(db, actor, &endpoint, &mut project_event)?);
         let mut rows = neighbors.query(params![
             endpoint.artifact.0,
             endpoint.version.0,
@@ -169,7 +192,12 @@ struct RecordedBlock {
     content: String,
 }
 
-fn describe(db: &Connection, actor: &Actor, endpoint: &BlockRef) -> Result<Value> {
+fn describe(
+    db: &Connection,
+    actor: &Actor,
+    endpoint: &BlockRef,
+    project_event: &mut impl FnMut(&Value) -> Result<Option<crate::graph::Event>>,
+) -> Result<Value> {
     let row = db.query_row(
         "SELECT task,author,participant,material,evidence,body
          FROM pv_version JOIN pv_block USING(artifact,version)
@@ -239,6 +267,7 @@ fn describe(db: &Connection, actor: &Actor, endpoint: &BlockRef) -> Result<Value
                     db,
                     actor,
                     decision["id"].as_str().context("Missing receipt")?,
+                    project_event,
                 )?;
                 item["decision"] = decision;
             } else if owner {
@@ -276,7 +305,12 @@ fn describe(db: &Connection, actor: &Actor, endpoint: &BlockRef) -> Result<Value
     Ok(item)
 }
 
-fn changes(db: &Connection, actor: &Actor, receipt: &str) -> Result<Value> {
+fn changes(
+    db: &Connection,
+    actor: &Actor,
+    receipt: &str,
+    project_event: &mut impl FnMut(&Value) -> Result<Option<crate::graph::Event>>,
+) -> Result<Value> {
     let mut stmt=db.prepare(
         "SELECT cursor,revision,event FROM pv_point WHERE task=? AND
         coalesce(json_extract(event,'$.decision_receipt'),json_extract(event,'$.data.decision_receipt'))=? ORDER BY cursor"
@@ -285,14 +319,9 @@ fn changes(db: &Connection, actor: &Actor, receipt: &str) -> Result<Value> {
     let mut changes = Vec::new();
     while let Some(row) = rows.next()? {
         let event: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        if !crate::graph::stored_event_visible(
-            db,
-            &actor.task,
-            &event,
-            &actor.graph_authority(db)?,
-        )? {
+        let Some(event) = project_event(&event)? else {
             continue;
-        }
+        };
         changes.push(json!({
             "cursor":row.get::<_,u64>(0)?,
             "revision":row.get::<_,u64>(1)?,

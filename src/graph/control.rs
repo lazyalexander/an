@@ -54,15 +54,22 @@ pub(super) fn apply(
     };
     let (mode, past) = control.recorded_transition();
     graph["control"] = json!(mode);
+    let authority = super::evidence::digest(&permission::stamp(tx, task)?);
     event(
         graph,
         "user",
         past,
         task,
-        json!({"authority":super::evidence::digest(&permission::stamp(tx, task)?),"cancelled":stop.cancelled_nodes, "cancelling":stop.runs}),
+        json!({"authority":authority,"cancelled":stop.cancelled_nodes, "cancelling":stop.runs}),
     );
     put(tx, "graph", task, graph)?;
-    let receipt = json!({"control":mode,"cancelled":stop.cancelled_nodes,"cancelling":stop.runs});
+    let cancelling = super::projection::visible_runs(
+        tx,
+        task,
+        &stop.runs,
+        authority.as_str().context("Missing stop authority")?,
+    )?;
+    let receipt = json!({"control":mode,"cancelled":stop.cancelled_nodes,"cancelling":cancelling});
     Ok(AppliedControl { receipt, stop })
 }
 

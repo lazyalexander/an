@@ -323,7 +323,7 @@ function renderIntent(card) {
       : row.source.node + " / " + row.source.port);
     const destination = row.destination === "graph-metadata" ? t("intent.metadata") :
         row.operation === "publish" ? t("intent.workspace") : short(row.destination);
-    const origin = row.source.input ? source : short(row.origin) + " · " + source;
+    const origin = row.source.input || !row.origin ? source : short(row.origin) + " · " + source;
     label.textContent = origin + " → " + destination + " ";
     if (row.operation === "model") {
       const backend = card.model.model;
@@ -379,11 +379,13 @@ async function render() {
   const individualRequests = view.permissions.filter(r => !pendingIntent || r.intent !== pendingIntent);
   el("permissions").replaceChildren(...individualRequests.map(r=>{
     const article=document.createElement("article");
-    article.append(t("permission.request",{operation:r.operation,scope:r.scope.join(" / ")}));
-    const details=document.createElement("details"), summary=document.createElement("summary"), detail=document.createElement("pre");
-    summary.textContent=t("permission.details");
-    detail.textContent=JSON.stringify(r.revision ? {revision:r.revision,details:r.details} : r.details,null,2);
-    details.append(summary,detail);article.append(details);
+    article.append(t("permission.request",{operation:r.operation,scope:permissionScope(r)}));
+    if (r.details !== undefined) {
+      const details=document.createElement("details"), summary=document.createElement("summary"), detail=document.createElement("pre");
+      summary.textContent=t("permission.details");
+      detail.textContent=JSON.stringify(r.revision ? {revision:r.revision,details:r.details} : r.details,null,2);
+      details.append(summary,detail);article.append(details);
+    }
     for (const [text,decision] of [[t("permission.allow_once"),"once"],[t("permission.deny"),"deny"]]) article.append(button(text,async()=>{
       await api("decide",{request:r.id,decision}); await update();
     }));
@@ -472,6 +474,13 @@ el("sources").ontoggle=async()=>{
   }catch(e){el("trace").textContent=e.message;}
 };
 // Person controls are executed by An itself, never relayed to the agent.
+function permissionScope(request) {
+  const fields = request.evidence_type
+    ? [request.delivery, request.source, request.evidence_type]
+    : [request.node, request.port, ...(request.scope ?? [request.source, request.source_port])];
+  return fields.filter(value => value != null).join(" / ");
+}
+
 function renderControls() {
   const paused = view.control === "paused";
   el("control-state").textContent = view.closed ? t("control.closed") : paused ? t("control.paused") : "";

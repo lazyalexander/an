@@ -59,21 +59,14 @@ negative_fixture = "tests/fixtures/grant-direct-store.rs"
 # Formatting checks read literal Rust format strings. Macro expansion,
 # computed format strings/field names and dynamic SQL are outside the scan.
 sources = [
-  "src/graph/view.rs::project_graph", # In-place checkpoint/event projection; step 2 narrows whole-event copies.
-  "src/graph/view.rs::project_activity", # Historical and live attempt fields.
-  "src/graph/view.rs::project_definition", # Execution references in node definitions.
-  "src/graph/view.rs::event_at", # Retrieve event at an exact cursor for the visibility check.
-  "src/graph/view.rs::task", # Host task view.
-  "src/graph/view.rs::requests", # Current graph and evidence requests.
-  "src/graph/view.rs::timeline", # User-facing event fields.
-  "src/graph/view.rs::stage", # Titles and status of submitted/expanded nodes.
-  "src/graph/projections.rs::read", # Conversation and plan-event pages.
+  "src/graph/projection/visibility.rs::event_at", # Retrieve event at an exact cursor for the visibility check.
+  "src/graph/projection/view.rs::requests", # Current graph and evidence requests.
+  "src/graph/projection/pages.rs::page", # Conversation and plan-event pages.
   "src/graph/evidence.rs::publication_authority", # Recover a delivery's producer.
   "src/graph/evidence.rs::ready", # Ready checkpoint with publication authority.
-  "src/graph/wait.rs::snapshot", # Wake reason and visible event data.
-  "src/graph/wait.rs::delivery", # Files and cursor in a completion wake.
-  "src/graph/model.rs::history", # Authority-filtered model ledger; step 2 narrows whole-row copies.
-  "src/graph/sources.rs::read", # Lineage and gated bytes; step 2 fixes same-task discovery here.
+  "src/graph/projection/mod.rs::state", # Closed state and model-call records.
+  "src/graph/projection/directory.rs::sources", # Published types and individually projected lineage.
+  "src/graph/sources.rs::read", # Gated evidence bytes.
   "src/graph/surfaces.rs::handle", # Active panel, draft and response status.
   "src/graph/surfaces.rs::package", # Materialize the panel/delivery package.
   "src/graph/deliveries.rs::list", # Published workspace delivery records.
@@ -116,7 +109,7 @@ internal_outputs = [
   '''src/graph/admission.rs::validate_nodes | bail!("Invalid surface outputs: Node '{id}' (surface) has {binding}. Expected outputs {expected}, got {}. For {panel} write \"outputs\":{expected} in that order. Declared input bindings: [{inputs}].", node["outputs"])''', # Reports fields from the proposed surface in this submission.
   'src/instances.rs::dispatch_context | bail!("{}", crate::graph::plan::REQUIRED)', # Static plan requirement message.
   'src/provenance/release.rs::selection | Ok(versions.values().next().unwrap())', # Select the version for validation.
-  'src/graph/attempt.rs::next | Ok(queued(number))', # New internal attempt.
+  'src/graph/attempt.rs::next | Ok(queued(number, owner))', # New internal attempt.
   'src/graph/scheduler.rs::bindings | Ok(Some(result))', # Resolved input ports.
   'src/graph/scheduler/run.rs::recover_binding | Ok(Some(saved.clone()))', # Same-attempt binding.
   'src/graph/plan.rs::target | Ok(plan)', # Internal review precondition.
@@ -127,11 +120,7 @@ internal_outputs = [
   'src/intent.rs::decide | Ok(card)', # Intent card assembled by the permission adapter.
   'src/provenance/release.rs::authorized | Ok(Some(record))', # Publisher consumes the receipt.
 ]
-pending_removal = [
-  "src/graph.rs::dispatch", # Step 2: whole mutable state and stored submission receipt.
-  "src/graph.rs::say", # Step 2: graph_message replay without original-event projection.
-  "src/graph/attempt.rs::read", # Step 2: CleanupTarget's error exposes the stored attempt ID.
-]
+pending_removal = []
 negative_fixture = "tests/fixtures/graph-private-response.rs"
 
 [graph_transition]
@@ -146,6 +135,7 @@ negative_fixture = "tests/fixtures/graph-private-response.rs"
 # Callers inherit writes through that handle, including calls to an owner that
 # also writes on its argument. A locally owned transaction stays at its owner.
 sources = [
+  "src/graph/projection/view.rs::timeline_tests::timeline", # Historical ready marker.
   "src/graph.rs::dispatch", # Submission + idempotency, and say + message receipt.
   "src/graph/host.rs::host", # Commits instruct/control/finish after borrowed writes.
   "src/graph/plan.rs::execute", # Plan state and replay record.
@@ -165,9 +155,9 @@ sources = [
   "src/provenance/mod.rs::dispatch", # Decision/registration receipt and graph event.
   "src/provenance/export.rs::run", # Export permission request and settlement.
   # Unit/benchmark data under src/ are scanned too. Each entry owns only its fixture DB setup.
+  "src/graph/projection/producer.rs::tests::legacy_surface_events_index_first_wait_per_node_and_request", # Historical ready markers.
   "src/graph/plan.rs::tests::new_instruction_retires_blocked_publication_and_preserves_started_work", # Pending request.
   "src/graph/plan.rs::tests::followup_proposal_rejects_superseded_order_and_input_dependencies", # In-memory invalidation and proposal fixtures.
-  "src/graph/view.rs::timeline_tests::timeline", # Historical ready marker.
   "src/instances/tests.rs::named_inputs_preserve_approvals_and_tickets_until_all_ports_commit", # Port approvals.
   "src/instances/tests.rs::run_recovery_preserves_full_mcp_result_binding", # Stored checkpoint.
   "src/provenance/benchmark.rs::projections", # Historical rows for the benchmark.

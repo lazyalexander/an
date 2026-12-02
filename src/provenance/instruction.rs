@@ -114,12 +114,19 @@ pub(super) fn visible(db: &Connection, actor: &Actor, cursor: u64) -> Result<Opt
         return Ok(None);
     };
     let authority = actor.graph_authority(db)?;
-    Ok(graph["events"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|e| e["cursor"] == cursor && crate::graph::instruction_visible(e, &authority))
-        .map(|e| e["data"].clone()))
+    let events = graph["events"].as_array().map_or(&[][..], Vec::as_slice);
+    let Some(row) = events
+        .iter()
+        .find(|row| row["cursor"] == cursor && row["kind"] == "instruction")
+    else {
+        return Ok(None);
+    };
+    let snapshot =
+        crate::graph::ProducerSnapshot::new(db, &actor.task, &graph, events, &authority)?;
+    match crate::graph::historical_event(&snapshot, row)? {
+        Some(event) => event.instruction_data(),
+        None => Ok(None),
+    }
 }
 
 pub(super) fn read(db: &Connection, actor: &Actor, args: &Value) -> Result<Value> {

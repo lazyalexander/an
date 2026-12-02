@@ -1,4 +1,4 @@
-use super::{evidence, field, response_valid, validation, view, wake};
+use super::{evidence, field, response_valid, validation, visible_definitions, wake};
 use crate::store::{canonical, find, get, hash, put, revision};
 use crate::{artifacts, permission};
 use anyhow::{ensure, Context, Result};
@@ -76,7 +76,7 @@ pub(super) fn handle(
         permission::controller(&tx, task)?;
         let events = graph["events"].as_array().context("Missing graph events")?;
         ensure!(
-            view::visible_definitions(&tx, task, events, field(&state, "authority")?)?.contains(id),
+            visible_definitions(&tx, task, events, field(&state, "authority")?)?.contains(id),
             "Submit a new confirmation under the current authority"
         );
     }

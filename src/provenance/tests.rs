@@ -69,7 +69,7 @@ fn decision_sources_withhold_triggered_event_after_rotation() -> Result<()> {
     crate::store::put(&tx, "task", "t", &json!({}))?;
     crate::store::put(&tx, "turn", "t", &json!("first"))?;
     let batch = json!({"idempotency_key":"create","versions":[{"artifact":"d","expected":0,"kind":"decision",
-        "blocks":[{"id":"b","text":"decide","original":true}]}]});
+        "blocks":[{"id":"b","text":"decide","original":true},{"id":"c","text":"confirm","original":true}]}]});
     let receipt = versions::commit(&tx, &actor, serde_json::from_value(batch)?)?;
     history::proposed(&tx, &actor, &receipt)?;
     let decision = history::decide(
@@ -79,6 +79,35 @@ fn decision_sources_withhold_triggered_event_after_rotation() -> Result<()> {
             "artifact":"d","version":1,"choice":"accept","seen_cursor":1,"idempotency_key":"accept"
         }))?,
     )?;
+    // Count reads on this connection only. Never log expanded SQL.
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::cell::Cell;
+    thread_local! { static GRAPH_READS: Cell<usize> = const { Cell::new(0) }; }
+    tx.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(|event| {
+            if let TraceEvent::Stmt(stmt, _) = event {
+                if stmt.expanded_sql().as_deref()
+                    == Some("SELECT body FROM objects WHERE kind='graph' AND id='t'")
+                {
+                    GRAPH_READS.set(GRAPH_READS.get() + 1);
+                }
+            }
+        }),
+    );
+    let sources = || {
+        GRAPH_READS.set(0);
+        query::trace(
+            &tx,
+            &actor,
+            &json!({"artifact":"d","version":1}),
+            query::Direction::Sources,
+        )
+    };
+    let idle = sources()?;
+    assert_eq!(idle["blocks"].as_array().unwrap().len(), 2);
+    assert_eq!(GRAPH_READS.get(), 0);
+
     let mut graph = crate::store::get(&tx, "graph", "t")?;
     crate::graph::event(
         &mut graph,
@@ -86,18 +115,16 @@ fn decision_sources_withhold_triggered_event_after_rotation() -> Result<()> {
         "running",
         "job",
         json!({
-        "decision_receipt":decision["id"],"authority":actor.graph_authority(&tx)?,"evidence":"private execution"}),
+        "decision_receipt":decision["id"],"authority":actor.graph_authority(&tx)?,"evidence":{"authority":actor.graph_authority(&tx)?,"run":"private execution"}}),
     );
     crate::store::put(&tx, "graph", "t", &graph)?;
-    let sources = || {
-        query::trace(
-            &tx,
-            &actor,
-            &json!({"artifact":"d","version":1,"block":"b"}),
-            query::Direction::Sources,
-        )
-    };
-    assert!(sources()?.to_string().contains("private execution"));
+    for block in sources()?["blocks"].as_array().unwrap() {
+        assert_eq!(
+            block["triggered"][0]["event"]["data"]["evidence"]["run"],
+            "private execution"
+        );
+    }
+    assert_eq!(GRAPH_READS.get(), 1);
     crate::store::put(&tx, "turn", "t", &json!("replacement"))?;
     assert_eq!(sources()?["blocks"][0]["triggered"], json!([]));
     Ok(())

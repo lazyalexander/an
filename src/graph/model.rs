@@ -433,17 +433,3 @@ pub fn worker(id: &str, fd: i32) -> Result<()> {
     }
     Ok(())
 }
-
-pub(super) fn history(db: &Connection, task: &str, authority: &str) -> Result<Vec<Value>> {
-    let mut query = db.prepare("SELECT body FROM objects WHERE kind='model_call' AND json_extract(body,'$.task')=? ORDER BY rowid")?;
-    let mut calls = Vec::new();
-    for row in query.query_map([task], |r| r.get::<_, String>(0))? {
-        let call: Value = serde_json::from_str(&row?)?;
-        calls.push(if call["authority"] == authority {
-            call
-        } else {
-            json!({"node":call["node"],"state":call["state"]})
-        });
-    }
-    Ok(calls)
-}

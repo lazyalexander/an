@@ -665,7 +665,8 @@ def test_policy_rotation_preserves_stop_signal_for_running_wake(task):
         runner.poll("t")
         assert runner.status("t")["state"] == "running"
         with sqlite3.connect(task / "registry.sqlite3") as db:
-            run = {"id": "private-run", "task": "t", "status": "running"}
+            epoch, = db.execute("SELECT json_extract(body,'$') FROM objects WHERE kind='turn' AND id='t'").fetchone()
+            run = {"id": "private-run", "task": "t", "status": "running", "input_stamp": [epoch, "legacy", "legacy"]}
             db.execute("INSERT INTO objects VALUES('run','private-run',?)", (json.dumps(run),))
         host("control", action="stop")
         before = host("state", after=cursor)
@@ -713,3 +714,53 @@ def test_submission_rechecks_dependency_that_failed_during_review(task):
     finally:
         agent.close()
         runner.close()
+
+
+@pytest.mark.parametrize("rotation", ["turn", "flow", "host"])
+def test_dual_registry_wake_payload(task, tmp_path, monkeypatch, rotation):
+    # Read the actual adapter stdin. Transport configuration contains the fresh
+    # per-wake credential and filesystem path, and must never enter test logs.
+    probe = """
+import json, sys
+from pathlib import Path
+payload = json.load(sys.stdin)
+del payload['mcp_servers'], payload['state_dir']
+Path('observation.json').write_text(json.dumps(payload))
+"""
+    observations = []
+    for private in ("saffron", "indigo"):
+        home = tmp_path / private
+        home.mkdir()
+        with sqlite3.connect(task / "registry.sqlite3") as original, sqlite3.connect(home / "registry.sqlite3") as db:
+            original.backup(db)
+        monkeypatch.setenv("AN_HOME", str(home))
+        old = host("instruct", text=private, revision=0)
+        assert host("conversation")["items"][0]["text"] == private
+        with sqlite3.connect(home / "registry.sqlite3") as db:
+            if rotation == "turn":
+                db.execute("UPDATE objects SET body=? WHERE kind='turn' AND id='t'", (json.dumps("next"),))
+            elif rotation == "host":
+                epoch, = db.execute("SELECT json_extract(body,'$') FROM objects WHERE kind='turn' AND id='t'").fetchone()
+                db.execute("INSERT OR REPLACE INTO objects VALUES('host_policy',?,?)",
+                           (epoch, json.dumps({"default": "ask", "effects": [], "revision": "next"})))
+            else:
+                db.execute("UPDATE objects SET body=json_set(body,'$.workspace','w') WHERE kind='task' AND id='t'")
+                db.execute("""INSERT OR REPLACE INTO objects VALUES('workspace','w','{"policy":{"revision":"next"}}')""")
+        new = host("instruct", text="continue", revision=0)
+        assert old["authority"] != new["authority"]
+        with sqlite3.connect(home / "registry.sqlite3") as db:
+            db.execute("""UPDATE objects SET body=json_set(body,'$.events[1].time_ms',123,
+                       '$.events[1].data.future_private',?) WHERE kind='graph' AND id='t'""", (private,))
+        runner = make_runner(home)
+        runner.command = [sys.executable, "-c", probe]
+        try:
+            runner.poll("t")
+            until(lambda: runner.status("t")["state"] in ("failed", "idle"))
+            assert runner.status("t")["state"] == "idle"
+            observation = json.loads((runner.directory("t") / "observation.json").read_text())
+            assert [e["data"]["text"] for e in observation["events"]] == ["continue"]
+            assert private not in json.dumps(observation)
+            observations.append(observation)
+        finally:
+            runner.close()
+    assert observations[0] == observations[1]

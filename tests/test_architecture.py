@@ -2,6 +2,7 @@
 import copy
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -22,6 +23,13 @@ class ArchitectureTests(unittest.TestCase):
         functions = list(a.graph.functions(code))
         calls = a.graph.borrowed_calls(self.inventory | {path: functions})
         a.check_graph(functions, spec, path, calls[path])
+
+    def test_packaged_native_core_includes_test_modules(self):
+        listing = subprocess.check_output(
+            ["cargo", "package", "--offline", "--allow-dirty", "--list"], cwd=a.ROOT, text=True)
+        modules = {p.relative_to(a.ROOT).as_posix() for p in (a.ROOT / "tests/native_core").rglob("*.rs")}
+        self.assertIn("tests/native_core/projection.rs", modules)
+        self.assertFalse(modules.difference(listing.splitlines()))
 
     def test_current_contract_and_sources(self):
         a.validate(self.spec)
@@ -124,7 +132,7 @@ class ArchitectureTests(unittest.TestCase):
             code = (a.ROOT / path).read_text()
             # Also inject the identical function into a real owner module. File
             # membership alone must never authorize a new response or commit.
-            for location in (path, "src/graph.rs", "src/graph/view.rs"):
+            for location in (path, "src/graph.rs", "src/graph/projection/mod.rs"):
                 with self.subTest(section=section, location=location), self.assertRaisesRegex(a.ContractError, message):
                     self.check_rust(code, self.spec, location)
 
@@ -134,10 +142,13 @@ class ArchitectureTests(unittest.TestCase):
         # Cap the matched output/commit sites *inside* a pending function as
         # well. A second standalone commit must not inherit the first one's pass.
         baseline = {
-            "evidence_projection": {"src/graph.rs::dispatch": 8, "src/graph.rs::say": 3,
-                                    "src/graph/attempt.rs::read": 1},
+            "evidence_projection": {},
             "graph_transition": a.PENDING_WRITE_LIMITS,
         }
+        projection = self.spec["evidence_projection"]
+        self.assertLessEqual(len(projection["sources"]), 37)  # Step 2 retired seven of the original 44.
+        self.assertTrue({"src/graph.rs::dispatch", "src/graph.rs::say", "src/graph/attempt.rs::read"}
+                        .isdisjoint(projection["sources"]))
         for section, original in baseline.items():
             pending = self.spec[section]["pending_removal"]
             with self.subTest(section=section):
