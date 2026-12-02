@@ -1,4 +1,5 @@
 """Host and payload helpers for headless provenance acceptance cases."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -90,6 +91,19 @@ class Host:
             "--decision",
             "once",
         )
+
+    def create_fixture(self, fixture, harness, images, owner_key, flows):
+        spools = [self.call("register", image) for image in images]
+        flags = [arg for spool in spools for arg in ("--spool", spool)]
+        workspace = self.call("workspace", "create", *flags, "--review-owner-digest",
+                              hashlib.sha256(owner_key.encode()).hexdigest())["workspace"]
+        selector = ["--harness", harness, "--key", workspace]
+        self.call("workspace", "bind", workspace, *selector)
+        policy = self.home / "flows.json"
+        policy.write_text(json.dumps(flows(spools, workspace)))
+        self.call("workspace", "policy", "set", workspace, "--file", policy)
+        self.begin(self.call("task", "new", *selector, "--input", fixture)["task"])
+        return spools, workspace
 
     def begin(self, task):
         policy = self.home / "host.json"

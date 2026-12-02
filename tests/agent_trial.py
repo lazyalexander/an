@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure a fresh agent using An's MCP gateway on the minutes fixture."""
+"""Measure a fresh agent using An's MCP gateway on a task fixture."""
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
@@ -20,7 +20,8 @@ from acceptance.runtime import environment, prerequisites
 from provenance_host import Host, ROOT
 
 sys.path.insert(0, str(ROOT))
-from examples.minutes.provenance import IMAGES, create_task
+from examples.minutes import provenance as minutes
+from examples.release import trial as release
 
 AN = ROOT / "target/debug/an"
 PROMPT = "Turn the meeting minutes in this task into a formatted announcement and give me the final file."
@@ -70,10 +71,21 @@ def service_permissions(host, report):
     # An enforces the workspace flow policy before creating these requests.
     card = host.call("permission", "intent-show", "--task", host.task)
     if isinstance(card, dict) and card.get("status") == "pending":
+        decision = "allow"
+        if report["case"] == "release":
+            decision = json.dumps(["ask" if route["operation"] == "publish" else "allow"
+                                   for route in card["routes"]])
         host.call("permission", "intent-decide", "--task", host.task,
-                  "--request-id", card["id"], "--decision", "allow")
+                  "--request-id", card["id"], "--decision", decision)
         report["auto_approved_permissions"] += 1
     for request in host.call("permission", "pending", "--task", host.task):
+        if report["case"] == "release" and request["operation"] == "publish":
+            route = request.get("route") or {}
+            confirmed = {answer["page_revision"] for answer in report["panel_answers"]
+                         if "page_revision" in answer}
+            if (route.get("source", {}).get("port") != "release-page.html"
+                    or route.get("revision") not in confirmed):
+                continue
         host.approve(request["id"])
         report["auto_approved_permissions"] += 1
 
@@ -87,6 +99,8 @@ def service_host(host, report):
         host.call("decision", "answer", "--task", host.task, "--node", panel["node"],
                   "--request", panel["request"], "--json", "-", body=choice)
         answer = dict(node=panel["node"], request=panel["request"], title=panel["title"], choice=choice)
+        if report["case"] == "release" and panel["title"] == "Confirm release page for publication":
+            answer["page_revision"] = panel["bindings"]["doc"]["revision"]
         report["panel_answers"].append(answer)
         report["auto_answered_panels"] += 1
         print(f"Answered panel: {json.dumps(answer, ensure_ascii=False)}", flush=True)
@@ -191,7 +205,7 @@ def cleanup(host):
 
 def write_report(output, report):
     (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-    lines = ["# Minutes agent trial", "", f"Success: {report['success']}",
+    lines = [f"# {report['case'].title()} agent trial", "", f"Success: {report['success']}",
              f"Host auto-approved permission requests: {report['auto_approved_permissions']}",
              f"Host auto-answered panels: {report['auto_answered_panels']}",
              f"Delivery first observed: {report['delivery_first_observed'] or 'none'}",
@@ -200,6 +214,7 @@ def write_report(output, report):
              f"Agent wall time (seconds): {report['wall_seconds']}",
              f"Agent exit code: {report['agent_exit_code']}", f"Timed out: {report['timed_out']}"]
     for title, values in [
+        ("Success checks", [f"{key}: {value}" for key, value in report["checks"].items()]),
         ("Panel answers", [json.dumps(r, ensure_ascii=False) for r in report["panel_answers"]]),
         ("Published files", [f"{r['id']} — {', '.join(r['files'])}" for r in report["deliveries"]]),
         ("An MCP calls", [f"{tool}: {count}" for tool, count in report["tool_calls"].items()]),
@@ -213,12 +228,16 @@ def write_report(output, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agent-prompt", default=PROMPT, help="Task sentence passed to the agent")
+    parser.add_argument("--case", choices=("minutes", "release"), default="minutes")
+    parser.add_argument("--agent-prompt", help="Task sentence passed to the agent")
     parser.add_argument("--agent-cmd", default=DEFAULT_AGENT,
                         help="Command prefix accepting Codex -c overrides and emitting exec JSONL "
                              f"(default: {DEFAULT_AGENT})")
     parser.add_argument("--timeout", type=int, default=900, help="Agent time limit in seconds (default: 900)")
     args = parser.parse_args()
+    fixture = minutes if args.case == "minutes" else release
+    if args.agent_prompt is None:
+        args.agent_prompt = PROMPT if args.case == "minutes" else release.PROMPT
     try:
         command = shlex.split(args.agent_cmd)
     except ValueError as exc:
@@ -229,22 +248,26 @@ def main():
     if not exe:
         parser.exit(2, f"Missing agent executable: {command[0]}\n")
     command[0] = os.path.abspath(exe)
-    requirements = ["prebuilt-an", "container", *[f"image:{image}" for image in IMAGES]]
+    requirements = ["prebuilt-an", "container", *[f"image:{image}" for image in fixture.IMAGES]]
     reasons = prerequisites({"requires": requirements}, ROOT, environment(), None)
     if reasons:
         parser.exit(2, "\n".join(reasons) + "\n")
     output = ROOT / "target/agent-trial" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     output.mkdir(mode=0o700, parents=True)
     print(f"Trial report: {output / 'report.json'}", flush=True)
-    report = dict(prompt=args.agent_prompt, success=None, deliveries=[], agent_exit_code=None,
+    report = dict(case=args.case, checks={}, prompt=args.agent_prompt, success=None, deliveries=[], agent_exit_code=None,
                   timed_out=False, wall_seconds=None, tool_calls={}, tool_errors=[], final_message=None,
                   agent_errors=[], diagnostics=[], auto_approved_permissions=0, auto_answered_panels=0,
                   panel_answers=[], delivery_first_observed=None, an_graph_state_calls=0, total_an_mcp_calls=0)
+    if args.case == "release":
+        report["checks"] = dict.fromkeys(("published_page", "five_run_nodes", "assembled_from_three_branches",
+                                         "no_internal_markers", "sentence_trace"), False)
+    spools = {}
     with tempfile.TemporaryDirectory(prefix="an-agent-trial-") as tmp:
         host = Host(Path(tmp))
         host.env = {**environment(), "AN_HOME": host.env["AN_HOME"]}
         try:
-            create_task(host, secrets.token_hex(32))
+            spools = fixture.create_task(host, secrets.token_hex(32))
             cwd = (host.home / "agent").resolve()
             cwd.mkdir()
             run_agent(host, command, args, cwd, output, report)
@@ -255,9 +278,12 @@ def main():
             try:
                 if host.task:
                     report["deliveries"] = deliveries(host)
-                    report["success"] = bool(report["deliveries"])
-                    if report["success"] and report["delivery_first_observed"] is None:
+                    if report["deliveries"] and report["delivery_first_observed"] is None:
                         report["delivery_first_observed"] = "at_final_check"
+                    if args.case == "release":
+                        release.check(host, report, spools)
+                    else:
+                        report["checks"]["published_delivery"] = bool(report["deliveries"])
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 report["diagnostics"].append(f"Delivery check failed: {exc}")
             finally:
@@ -271,6 +297,7 @@ def main():
             summarize(events, report)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             report["diagnostics"].append(f"Unexpected agent event format: {exc}")
+    report["success"] = bool(report["checks"]) and all(report["checks"].values())
     write_report(output, report)
     clean_exit = report["agent_exit_code"] == 0 and not report["timed_out"]
     return 0 if report["success"] and clean_exit and not report["diagnostics"] else 1

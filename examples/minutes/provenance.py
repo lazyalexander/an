@@ -1,7 +1,6 @@
 """Exercise the five provenance contracts using the real minutes spools and a disposable registry."""
 
 import base64
-import hashlib
 import secrets
 import json
 import sys
@@ -31,40 +30,26 @@ def step(name, spool, port, source, file, *options):
 
 
 def create_task(host, owner_key):
-    organize, formatter = (host.call("register", image) for image in IMAGES)
-    workspace = host.call(
-        "workspace",
-        "create",
-        "--spool",
-        organize,
-        "--spool",
-        formatter,
-        "--review-owner-digest",
-        hashlib.sha256(owner_key.encode()).hexdigest(),
-    )["workspace"]
-    selector = ["--harness", "minutes-provenance", "--key", workspace]
-    host.call("workspace", "bind", workspace, *selector)
     dest = host.home.resolve() / "export"
-    policy = host.home / "flows.json"
-    policy.write_text(
-        json.dumps(
-            [
-                ["input", "minutes.json", organize],
-                ["block_input", endpoint("minutes", "opening"), formatter],
-                ["handoff", organize, formatter],
-                ["handoff", organize, organize],
-                ["publish", organize, "graph-metadata"],
-                ["preview", "task-input:minutes.json", "provenance"],
-                ["preview", organize, "provenance"],
-                ["preview", formatter, "provenance"],
-                ["preview", formatter, "studio"],
-                ["publish", formatter, workspace],
-                ["export", formatter, str(dest)],
-            ]
-        )
-    )
-    host.call("workspace", "policy", "set", workspace, "--file", policy)
-    host.begin(host.call("task", "new", *selector, "--input", FIXTURE)["task"])
+
+    def flows(spools, workspace):
+        organize, formatter = spools
+        return [
+            ["input", "minutes.json", organize],
+            ["block_input", endpoint("minutes", "opening"), formatter],
+            ["handoff", organize, formatter],
+            ["handoff", organize, organize],
+            ["publish", organize, "graph-metadata"],
+            ["preview", "task-input:minutes.json", "provenance"],
+            ["preview", organize, "provenance"],
+            ["preview", formatter, "provenance"],
+            ["preview", formatter, "studio"],
+            ["publish", formatter, workspace],
+            ["export", formatter, str(dest)],
+        ]
+
+    (organize, formatter), workspace = host.create_fixture(
+        FIXTURE, "minutes-provenance", IMAGES, owner_key, flows)
     return organize, formatter, dest, workspace
 
 

@@ -39,9 +39,11 @@ python3 tests/acceptance.py --group agent-trial
 python3 tests/agent_trial.py --agent-prompt "把本任务的会议纪要整理成公告并交付最终文件。" --timeout 600
 ```
 
-试验复用 minutes 工作区的输入、spool 和流转策略，从空目录启动新会话，只给 agent 一句任务说明。宿主自动批准该任务在工作区策略内提出的路由和权限请求。用 `--agent-cmd` 可替换启动命令；适配器需接受 Codex 风格的 `-c` 配置和 `--` 后的提示，并输出兼容的 JSONL 事件。
+默认的 minutes 用例复用 minutes 工作区的输入、spool 和流转策略，从空目录启动新会话，只给 agent 一句任务说明。宿主自动批准该任务在工作区策略内提出的路由和权限请求。用 `--agent-cmd` 可替换启动命令；适配器需接受 Codex 风格的 `-c` 配置和 `--` 后的提示，并输出兼容的 JSONL 事件。
 
-每次试验的原始事件、标准错误及 JSON、Markdown 报告保存在 `target/agent-trial/<UTC 时间戳>/`。报告按工具名统计 An MCP 调用，保留错误、agent 最终回复和运行耗时。成功表示 An 在本次工作区内列出了含文件的交付记录，公告内容质量需另行评阅。
+每次试验的原始事件、标准错误及 JSON、Markdown 报告保存在 `target/agent-trial/<UTC 时间戳>/`。报告按工具名统计 An MCP 调用，保留错误、agent 最终回复和运行耗时。minutes 用例成功表示 An 在本次工作区内列出了含文件的交付记录，公告内容质量需另行评阅。
+
+同组的 `release-agent-trial` 使用五个本地镜像，构建命令见 [release pack](../examples/release/README.md)。用 `python3 tests/agent_trial.py --case release` 可单独运行。宿主模拟人员确认页面，只放行该版本的发布请求。报告逐项记录页面交付、至少五个运行节点、三个分支汇入组装节点、全部交付文件的内部标记检查，以及从页面句子到原始记录的引用追踪。
 
 ## 结果与隔离
 

@@ -1,0 +1,16 @@
+schema: an.spool/v2
+name: release-assemble
+summary: Assemble the announcement, FAQ and chart for confirmed publication.
+inputs:
+  - {name: announce, description: announce.md, media_types: [text/markdown], required: true}
+  - {name: faq, description: faq.md, media_types: [text/markdown], required: true}
+  - {name: chart, description: metrics.svg, media_types: [image/svg+xml], required: true}
+outputs:
+  - {name: page, description: release-page.html, media_types: [text/html]}
+  - {name: blocks, description: Optional provenance declarations, media_types: [application/json]}
+panels:
+  confirm-release:
+    title: Confirm release page for publication
+    kind: surface
+    bindings: [doc]
+    decision: {type: confirm}

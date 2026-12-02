@@ -1,0 +1,20 @@
+{
+  "version": "2.4.0",
+  "features": [
+    {"text": "Mossfolio now keeps field notes available offline."},
+    {"text": "Pin a collection to open it from the notebook cover."},
+    {"text": "CODENAME-BRAMBLE-ONYX", "internal": true}
+  ],
+  "fixes": [
+    {"question": "Will my accents survive an export?", "text": "Notebook exports now preserve accented place names."},
+    {"text": "TICKET-PLUME-7941", "internal": true}
+  ],
+  "known_issues": [
+    {"question": "How can I refresh a stale map?", "text": "Reopen the atlas after switching notebooks to refresh the map."}
+  ],
+  "metrics": [
+    {"label": "Cold start", "unit": "ms", "before": 720, "after": 410},
+    {"label": "Crash rate", "unit": "%", "before": 0.6, "after": 0.2},
+    {"label": "BENCH-SILT-5502", "unit": "ms", "before": 9, "after": 5, "internal": true}
+  ]
+}

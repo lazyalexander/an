@@ -1,0 +1,8 @@
+schema: an.spool/v1
+name: release-faq
+summary: Answer questions about fixes and known issues.
+inputs:
+  - {name: facts, description: facts.json, media_types: [application/json], required: true}
+outputs:
+  - {name: faq, description: faq.md, media_types: [text/markdown]}
+  - {name: blocks, description: Optional provenance declarations, media_types: [application/json]}
