@@ -90,7 +90,33 @@ def service_permissions(host, report):
         report["auto_approved_permissions"] += 1
 
 
+def service_plan_review(host, report):
+    plan = host.call("plan", "show", "--task", host.task)
+    if not isinstance(plan, dict):
+        return
+    revision = plan["plan_revision"]
+    for number in range(len(report["plan_revisions"]) + 1, revision + 1):
+        item = plan if number == revision else host.call(
+            "plan", "show", "--task", host.task, "--revision", str(number))
+        report["plan_revisions"].append({k: item[k] for k in ("plan_id", "plan_revision", "digest", "cursor")})
+    if revision >= 2:
+        feedback = next((r for r in report["review_actions"] if r["action"] == "changes_requested"), None)
+        report["second_plan_after_feedback"] = bool(
+            feedback and report["plan_revisions"][1]["cursor"] > feedback["cursor"])
+    if plan["status"] != "pending":
+        return
+    action = "changes_requested" if not report["review_actions"] else "run"
+    body = {k: plan[k] for k in ("plan_id", "plan_revision", "digest")}
+    body.update(action=action, idempotency_key=f"trial-review-{revision}")
+    if action == "changes_requested":
+        body["feedback"] = "Keep the FAQ to at most two questions."
+    receipt = host.call("plan", "review", "--task", host.task, body=body)
+    report["review_actions"].append({**body, **receipt})
+
+
 def service_host(host, report):
+    if report["plan_review"]:
+        service_plan_review(host, report)
     service_permissions(host, report)
     for panel in host.call("decision", "list", "--task", host.task):
         if panel["decision"]["type"] != "confirm":
@@ -213,14 +239,20 @@ def write_report(output, report):
              f"Total An MCP calls: {report['total_an_mcp_calls']}",
              f"Agent wall time (seconds): {report['wall_seconds']}",
              f"Agent exit code: {report['agent_exit_code']}", f"Timed out: {report['timed_out']}"]
-    for title, values in [
-        ("Success checks", [f"{key}: {value}" for key, value in report["checks"].items()]),
+    sections = [("Success checks", [f"{key}: {value}" for key, value in report["checks"].items()])]
+    if report["plan_review"]:
+        sections.extend([
+            ("Plan revisions", [json.dumps(p) for p in report["plan_revisions"]]),
+            ("Review actions", [json.dumps(r) for r in report["review_actions"]]),
+        ])
+    sections.extend([
         ("Panel answers", [json.dumps(r, ensure_ascii=False) for r in report["panel_answers"]]),
         ("Published files", [f"{r['id']} — {', '.join(r['files'])}" for r in report["deliveries"]]),
         ("An MCP calls", [f"{tool}: {count}" for tool, count in report["tool_calls"].items()]),
         ("Tool errors", [f"{r['tool']} [{r['error_source']}]: {r['message']}" for r in report["tool_errors"]]),
         ("Diagnostics", report["diagnostics"] + report["agent_errors"]),
-    ]:
+    ])
+    for title, values in sections:
         lines.extend(["", f"## {title}", "", *([f"- {v}" for v in values] or ["None"])])
     lines.extend(["", "## Final agent message", "", report["final_message"] or "(none)", ""])
     (output / "report.md").write_text("\n".join(lines))
@@ -228,6 +260,7 @@ def write_report(output, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plan-review", action="store_true", help="Simulate revision feedback and Run before graph submission")
     parser.add_argument("--case", choices=("minutes", "release"), default="minutes")
     parser.add_argument("--agent-prompt", help="Task sentence passed to the agent")
     parser.add_argument("--agent-cmd", default=DEFAULT_AGENT,
@@ -238,6 +271,9 @@ def main():
     fixture = minutes if args.case == "minutes" else release
     if args.agent_prompt is None:
         args.agent_prompt = PROMPT if args.case == "minutes" else release.PROMPT
+    if args.plan_review:
+        args.agent_prompt += (" Propose the complete static graph with an_plan_propose, then wait for review. "
+                              "Use the feedback to revise the plan. After Run, submit the approved nodes and finish delivery.")
     try:
         command = shlex.split(args.agent_cmd)
     except ValueError as exc:
@@ -262,12 +298,17 @@ def main():
     if args.case == "release":
         report["checks"] = dict.fromkeys(("published_page", "five_run_nodes", "assembled_from_three_branches",
                                          "no_internal_markers", "sentence_trace"), False)
+    report["plan_review"] = args.plan_review
+    if args.plan_review:
+        report.update(plan_revisions=[], review_actions=[], second_plan_after_feedback=False)
     spools = {}
     with tempfile.TemporaryDirectory(prefix="an-agent-trial-") as tmp:
         host = Host(Path(tmp))
         host.env = {**environment(), "AN_HOME": host.env["AN_HOME"]}
         try:
             spools = fixture.create_task(host, secrets.token_hex(32))
+            if args.plan_review:
+                host.call("plan", "enable", "--task", host.task)
             cwd = (host.home / "agent").resolve()
             cwd.mkdir()
             run_agent(host, command, args, cwd, output, report)
@@ -297,6 +338,10 @@ def main():
             summarize(events, report)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             report["diagnostics"].append(f"Unexpected agent event format: {exc}")
+    if args.plan_review:
+        report["checks"]["second_plan_after_feedback"] = report["second_plan_after_feedback"]
+        report["checks"]["revised_plan_approved"] = any(
+            r["plan_revision"] == 2 and r["action"] == "run" for r in report["review_actions"])
     report["success"] = bool(report["checks"]) and all(report["checks"].values())
     write_report(output, report)
     clean_exit = report["agent_exit_code"] == 0 and not report["timed_out"]

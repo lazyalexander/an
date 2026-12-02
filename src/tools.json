@@ -226,11 +226,144 @@
     }
   },
   {
-    "name": "an_graph_submit",
-    "description": "Atomically append task nodes against base_revision. Replay the same idempotency key and content for the original receipt. A stale base returns the current revision. New nodes may consume earlier immutable outputs or task inputs. Host permissions are separate from panel responses.",
+    "name": "an_plan_propose",
+    "description": "Propose a complete static graph. List each run in dependency order and its data routes. Wait for review before submit.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "idempotency_key": {"type": "string"},
+        "instruction_cursor": {"type": "integer", "minimum": 1},
+        "base_revision": {"type": "integer", "minimum": 0},
+        "previous_plan_revision": {"type": "integer", "minimum": 0, "description": "Use 0 for the first proposal."},
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "node": {"type": "string"},
+              "description": {"type": "string", "minLength": 1, "description": "One nonblank line."}
+            },
+            "required": ["node", "description"],
+            "additionalProperties": false
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string"},
+              "title": {"type": "string"},
+              "kind": {"type": "string", "enum": ["run", "surface", "delivery"]},
+              "after": {"type": "array", "items": {"type": "string"}},
+              "inputs": {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {"node": {"type": "string"}, "port": {"type": "string"}},
+                      "required": ["node", "port"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {"input": {"type": "string"}},
+                      "required": ["input"],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "outputs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Run output paths, surface [\"response\"] or [\"response\",\"document\"], or empty for deliveries."
+              },
+              "spool": {"type": "string", "description": "Granted digest-pinned image for a run."},
+              "operation": {"type": "string", "description": "Fixed v3 operation from the spool catalog."},
+              "parameters": {"type": "object", "additionalProperties": {"type": "string"}},
+              "argv": {"type": "array", "items": {"type": "string"}},
+              "panel": {
+                "type": "string",
+                "description": "Panel ID declared by the task-authorized spool. Bind inputs by declared name."
+              },
+              "save": {
+                "type": "object",
+                "properties": {"node": {"type": "string"}, "port": {"type": "string"}},
+                "required": ["node", "port"],
+                "additionalProperties": false,
+                "description": "Optional container output confirming a saved document. The designated run must consume this surface response."
+              }
+            },
+            "required": ["id", "kind", "outputs"],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "routes": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "properties": {
+              "operation": {"type": "string", "enum": ["input", "handoff", "publish", "preview"]},
+              "origin": {"type": "string", "description": "Use task-input:<name>, the producer spool key, or response."},
+              "destination": {
+                "type": "string",
+                "description": "Use the recipient spool key, studio, or the catalog delivery_destination."
+              },
+              "source": {
+                "type": "object",
+                "properties": {
+                  "input": {"type": "string"},
+                  "node": {"type": "string"},
+                  "port": {"type": "string"},
+                  "producer_port": {"type": "string"}
+                },
+                "oneOf": [
+                  {"required": ["input"], "maxProperties": 1},
+                  {"required": ["node", "port"], "maxProperties": 2},
+                  {"required": ["producer_port"], "maxProperties": 1}
+                ],
+                "additionalProperties": false
+              },
+              "producer_argv": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string"},
+                "description": "Copy the full producer command for spool output routes."
+              }
+            },
+            "required": ["operation", "origin", "destination", "source"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["idempotency_key", "base_revision", "previous_plan_revision", "steps", "nodes", "routes"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "an_plan_get",
+    "description": "Read the latest or a specified plan revision and its review.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {"plan_id": {"type": "string"}, "plan_revision": {"type": "integer", "minimum": 1}},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "an_graph_submit",
+    "description": "Submit nodes against base_revision. In plan review mode copy the approved plan_id, plan_revision, digest and nodes. Replay with the same key.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "plan_id":{"type":"string"},
+        "plan_revision":{"type":"integer","minimum":1},
+        "digest":{"type":"string"},
         "decision_receipt":{"type":"string","description":"Optional ID of an accepted provenance decision that caused this submission. Omit for ordinary turn-scope approval."},
         "mcp_results":{"type":"array","items":{"type":"object","properties":{"node":{"type":"string"},"attempt":{"type":"string"},"artifact":{"type":"string"}},"required":["node","attempt","artifact"],"additionalProperties":false},"description":"Complete a waiting mcp_result using its attempt ID and the artifact returned by its declared tool."},
         "base_revision": {
@@ -388,7 +521,7 @@
   },
   {
     "name": "an_graph_wait",
-    "description": "Prefer this to polling an_graph_state. Wait for completion, publication, failure, or human action. Completed results include delivery IDs and file names.",
+    "description": "Wait after the last cursor for plan feedback, approval, blockers or delivery.",
     "inputSchema": {
       "type": "object",
       "properties": {

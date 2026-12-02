@@ -9,7 +9,57 @@ pub(super) fn append_nodes(
     additions: &[Value],
     driver: Option<&str>,
 ) -> Result<()> {
-    let nodes = graph["nodes"].as_object_mut().unwrap();
+    validate_nodes(
+        db,
+        task,
+        record,
+        graph["nodes"].as_object_mut().unwrap(),
+        additions,
+        driver,
+    )?;
+    for node in additions {
+        if node.get("await_decision").is_some() {
+            ensure!(
+                driver.is_none(),
+                "Decision guard requires controller submission"
+            );
+            crate::provenance::continuation::declare(db, task, node)?;
+        }
+        if node.get("versions").is_some() || node.get("publication_review").is_some() {
+            ensure!(
+                driver.is_none(),
+                "Delivery block selection requires controller submission"
+            );
+            crate::provenance::publication::validate(db, task, node)?;
+        }
+    }
+    for node in additions
+        .iter()
+        .filter(|n| n.get("confirm_delivery").is_some())
+    {
+        ensure!(
+            driver.is_none(),
+            "Confirmation requires controller submission"
+        );
+        let id = field(node, "id")?;
+        let actions = confirmation::declare(db, task, graph, &graph["nodes"][id])?;
+        graph["nodes"][id]["actions"] = actions;
+    }
+    for node in additions {
+        graph["activity"][field(node, "id")?] = attempt::queued(1);
+    }
+    graph["revision"] = json!(graph["revision"].as_u64().unwrap() + 1);
+    Ok(())
+}
+
+pub(super) fn validate_nodes(
+    db: &Connection,
+    task: &str,
+    record: &Value,
+    nodes: &mut serde_json::Map<String, Value>,
+    additions: &[Value],
+    driver: Option<&str>,
+) -> Result<()> {
     let mut reserved = BTreeMap::new();
     for surface in nodes
         .values()
@@ -38,20 +88,6 @@ pub(super) fn append_nodes(
             "Bound review requires controller submission"
         );
         crate::workspace::follow_up::check(db, task, node, None)?;
-        if node.get("await_decision").is_some() {
-            ensure!(
-                driver.is_none(),
-                "Decision guard requires controller submission"
-            );
-            crate::provenance::continuation::declare(db, task, node)?;
-        }
-        if node.get("versions").is_some() || node.get("publication_review").is_some() {
-            ensure!(
-                driver.is_none(),
-                "Delivery block selection requires controller submission"
-            );
-            crate::provenance::publication::validate(db, task, node)?;
-        }
         let id = field(node, "id")?;
         if let Some(owner) = reserved.get(id) {
             ensure!(
@@ -85,14 +121,22 @@ pub(super) fn append_nodes(
             "model" => validate_model(record, node)?,
             "run" | "expand" => validate_command(db, record, node)?,
             "surface" => {
-                ensure!(
-                    if node.get("save").is_some() {
-                        node["outputs"] == json!(["response", "document"])
-                    } else {
-                        node["outputs"] == json!(["response"])
-                    },
-                    "Invalid surface outputs"
-                );
+                let (binding, expected) = if node.get("save").is_some() {
+                    ("a save binding", json!(["response", "document"]))
+                } else {
+                    ("no save binding", json!(["response"]))
+                };
+                if node["outputs"] != expected {
+                    let panel = node["panel"].as_str().unwrap_or("this panel");
+                    let inputs = node["inputs"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.keys())
+                        .map(|k| format!("inputs.{k}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    anyhow::bail!("Invalid surface outputs: Node '{id}' (surface) has {binding}. Expected outputs {expected}, got {}. For {panel} write \"outputs\":{expected} in that order. Declared input bindings: [{inputs}].", node["outputs"]);
+                }
             }
             "delivery" => {
                 ensure!(
@@ -113,24 +157,7 @@ pub(super) fn append_nodes(
         let stored = resolve_panel(db, record, node)?;
         nodes.insert(id.to_owned(), stored);
     }
-    validate(nodes)?;
-    for node in additions
-        .iter()
-        .filter(|n| n.get("confirm_delivery").is_some())
-    {
-        ensure!(
-            driver.is_none(),
-            "Confirmation requires controller submission"
-        );
-        let id = field(node, "id")?;
-        let actions = confirmation::declare(db, task, graph, &graph["nodes"][id])?;
-        graph["nodes"][id]["actions"] = actions;
-    }
-    for node in additions {
-        graph["activity"][field(node, "id")?] = attempt::queued(1);
-    }
-    graph["revision"] = json!(graph["revision"].as_u64().unwrap() + 1);
-    Ok(())
+    validate(nodes)
 }
 
 fn validate_model(record: &Value, node: &Value) -> Result<()> {

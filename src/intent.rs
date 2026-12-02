@@ -44,6 +44,24 @@ pub fn propose(db: &Connection, task: &str, spec: Value) -> Result<Value> {
     let existing = show(db, task)?;
     let stamp = permission::stamp(db, task)?;
     let task_info = get(db, "task", task)?;
+    let routes = normalize_routes(db, task, &task_info, &spec, false)?;
+    let scoped = spec.is_object();
+    let (cursor, previous) = followup::prepare(db, task, &stamp, &existing, &spec, &routes)?;
+    let mut card = json!({"id":uid(),"task":task,"stamp":stamp,"model":task_info["model_grant"],"routes":routes,"status":"pending","turn_scope":scoped,"instruction_cursor":cursor});
+    if !previous.is_empty() {
+        card["previous"] = Value::Array(previous);
+    }
+    put(db, "intent", task, &card)?;
+    Ok(card)
+}
+
+pub(crate) fn normalize_routes(
+    db: &Connection,
+    task: &str,
+    task_info: &Value,
+    spec: &Value,
+    allow_empty: bool,
+) -> Result<Vec<Value>> {
     let model = task_info["model_grant"]["alias"]
         .as_str()
         .map(|s| format!("model:{s}"));
@@ -72,7 +90,7 @@ pub fn propose(db: &Connection, task: &str, spec: Value) -> Result<Value> {
         spec.as_array().context("Expected intent route list")?
     };
     ensure!(
-        !rows.is_empty() && rows.len() <= 128,
+        (allow_empty || !rows.is_empty()) && rows.len() <= 128,
         "Expected 1 to 128 routes"
     );
     let mut routes = Vec::new();
@@ -172,13 +190,48 @@ pub fn propose(db: &Connection, task: &str, spec: Value) -> Result<Value> {
         );
         routes.push(r);
     }
-    let (cursor, previous) = followup::prepare(db, task, &stamp, &existing, &spec, &routes)?;
-    let mut card = json!({"id":uid(),"task":task,"stamp":stamp,"model":task_info["model_grant"],"routes":routes,"status":"pending","turn_scope":scoped,"instruction_cursor":cursor});
-    if !previous.is_empty() {
-        card["previous"] = Value::Array(previous);
+    Ok(routes)
+}
+
+/// Preserve earlier denials, including rules covering a family of producer outputs.
+pub(crate) fn approve_plan(db: &Connection, task: &str, routes: &[Value]) -> Result<()> {
+    let old = show(db, task)?;
+    let mut previous = old["previous"].as_array().cloned().unwrap_or_default();
+    if !old.is_null() {
+        ensure!(
+            old["status"] == "decided",
+            "Resolve the pending intent before Run"
+        );
+        let mut latest = old;
+        latest.as_object_mut().unwrap().remove("previous");
+        previous.push(latest);
     }
+    let decisions = routes
+        .iter()
+        .map(|route| {
+            let denied = previous.iter().any(|card| {
+                card["routes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .zip(card["decisions"].as_array().into_iter().flatten())
+                    .any(|(rule, decision)| decision == "deny" && followup::overlaps(rule, route))
+            });
+            if denied {
+                "deny"
+            } else if route["operation"] == "publish" {
+                "ask"
+            } else {
+                "allow"
+            }
+        })
+        .collect::<Vec<_>>();
+    let id = uid();
+    let card = json!({"id":id,"task":task,"stamp":permission::stamp(db,task)?,"model":get(db,"task",task)?["model_grant"],
+        "routes":routes,"status":"pending","turn_scope":true,"previous":previous,"instruction_cursor":0});
     put(db, "intent", task, &card)?;
-    Ok(card)
+    decide(db, task, &id, json!(decisions))?;
+    Ok(())
 }
 
 pub fn decide(db: &Connection, task: &str, id: &str, decisions: Value) -> Result<Value> {

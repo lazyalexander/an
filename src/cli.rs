@@ -32,6 +32,18 @@ fn parse_json(input: &str) -> serde_json::Result<Value> {
 }
 
 #[derive(Subcommand)]
+enum Plan {
+    Enable(Task),
+    Review(Task),
+    Show {
+        #[command(flatten)]
+        target: Task,
+        #[arg(long)]
+        revision: Option<u64>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Core {
     Check {
         path: PathBuf,
@@ -58,6 +70,10 @@ enum Core {
         #[command(flatten)]
         target: Task,
         action: String,
+    },
+    Plan {
+        #[command(subcommand)]
+        action: Plan,
     },
     Provenance {
         #[command(flatten)]
@@ -203,6 +219,23 @@ pub(crate) fn run() -> Result<()> {
                 request_id.as_deref(),
                 retry,
             )?);
+            Ok(())
+        }
+        Core::Plan { action } => {
+            let (target, op, args) = match action {
+                Plan::Enable(t) => (t, "enable", json!({})),
+                Plan::Review(t) => (
+                    t,
+                    "review",
+                    serde_json::from_reader(std::io::stdin().lock())?,
+                ),
+                Plan::Show { target, revision } => (
+                    target,
+                    "show",
+                    revision.map_or_else(|| json!({}), |r| json!({"plan_revision":r})),
+                ),
+            };
+            display(graph::plan::execute(&target.task, op, &args)?);
             Ok(())
         }
         Core::Graph { target, action } => {

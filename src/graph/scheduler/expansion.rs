@@ -9,6 +9,11 @@ pub(super) fn accept_expansion(
 ) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(
+        get(&tx, "task", task)?["plan_review_required"] != true,
+        "{}",
+        plan::REQUIRED
+    );
+    ensure!(
         state["authority"] == json!(hash(canonical(&permission::stamp(&tx, task)?).as_bytes())),
         "Driver authority changed before acceptance"
     );

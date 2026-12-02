@@ -10,6 +10,7 @@ mod deliveries;
 mod host;
 mod instructions;
 pub mod model;
+pub(crate) mod plan;
 mod reference;
 pub(crate) use reference::ArtifactRef;
 mod scheduler;
@@ -79,15 +80,24 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
         tx.commit()?;
         return Ok(receipt);
     }
+    let record = get(&tx, "task", task)?;
     let key = canonical(&json!([task, field(args, "idempotency_key")?]));
     if let Some(prior) = find(&tx, "graph_submission", &key)? {
         ensure!(
             prior["args"] == *args,
             "Idempotency key reused with different content"
         );
+        ensure!(
+            record["plan_review_required"] != true || prior["plan_reviewed"] == true,
+            "{}",
+            plan::REQUIRED
+        );
         tx.commit()?;
         advance(&mut db, task, &mut graph, &lock)?;
         return Ok(prior["receipt"].clone());
+    }
+    if record["plan_review_required"] == true {
+        plan::consume(&tx, task, &record, &mut graph, args)?;
     }
     let instruction_cursor = args.get("instruction_cursor");
     if let Some(cursor) = instruction_cursor {
@@ -108,7 +118,6 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     if args["base_revision"] != graph["revision"] {
         return Ok(json!({"status":"conflict","revision":graph["revision"]}));
     }
-    let record = get(&tx, "task", task)?;
     let additions = args["nodes"].as_array().context("Expected nodes")?;
     let retry: Vec<String> =
         serde_json::from_value(args.get("retry").cloned().unwrap_or(json!([])))?;
@@ -168,12 +177,11 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     events.push(submission);
     let receipt = json!({"revision":rev,"cursor":cursor,"status":"accepted"});
     put(&tx, "graph", task, &graph)?;
-    put(
-        &tx,
-        "graph_submission",
-        &key,
-        &json!({"args":args,"receipt":receipt}),
-    )?;
+    let mut submission_record = json!({"args":args,"receipt":receipt});
+    if record["plan_review_required"] == true {
+        submission_record["plan_reviewed"] = json!(true);
+    }
+    put(&tx, "graph_submission", &key, &submission_record)?;
     tx.commit()?;
     advance(&mut db, task, &mut graph, &lock)?;
     Ok(receipt)

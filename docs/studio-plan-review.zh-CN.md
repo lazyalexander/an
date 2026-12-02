@@ -64,8 +64,8 @@
 
 **可独立交付的诊断修复。** 最新记录 `target/agent-trial/20261201T134932.263379Z/events.jsonl` 第 31 行：节点 confirm 未声明 save，却提交两个输出；agent 修正后最终交付成功。建议在 `src/graph/admission.rs` 返回：`Node 'confirm' (surface) has no save binding. Expected outputs ["response"], got ["response","document"]. For confirm-release use ["response"] and keep the page in inputs.doc. A surface with save requires ["response","document"] in that order.` 面板名和绑定名从实际请求取值。分别测试有/无 save 及输出顺序，验证报错后没有新增节点。
 
-## 需用户定案的取舍
+## 需用户定案的取舍（已定案）
 
-- 运行中补充指令时，建议允许已启动步骤完成、立即冻结后续派发与发布。是否需要“同时取消在途步骤”的显式操作？
-- 首期计划限定可完整展示的静态 spool 图。以后若支持动态 expand，建议把展开结果作为下一版交人评审；是否符合长任务的工作方式？
-- 原型用一个 Publish 按钮。建议在按钮旁列全文件、版本与目的地，并明确它是否同时表示内容准确性确认；若业务需要独立签署，沿用现有的两种具名 action 分开呈现。
+- 运行中收到新指令时，已启动的步骤继续至结束，未启动的步骤停止派发，发布立即冻结。不提供“取消在途步骤”操作。
+- 每版计划都是完整的静态图。执行期间图不扩展；任何变更（包括 expand 原本会生成的节点）均须另提新版，由人重新评审。计划评审模式拒绝动态扩图。
+- 使用一个 Publish 按钮，同时表示“内容准确”和“批准发布”。按钮旁列出本次交付的全部文件、各自版本及目的地。

@@ -202,9 +202,13 @@ fn legacy_run_without_body_id_uses_registry_key() {
 
 impl Fixture {
     fn graph(&self, action: &str, args: Value) -> Result<Value, String> {
+        self.json_command(&["graph", "--task", "task", action], args)
+    }
+
+    fn json_command(&self, command: &[&str], args: Value) -> Result<Value, String> {
         use std::{io::Write, process::Stdio};
         let mut child = Command::new(env!("CARGO_BIN_EXE_an"))
-            .args(["graph", "--task", "task", action])
+            .args(command)
             .env("AN_HOME", &self.root)
             .env("AN_TURN", self.turn.as_deref().unwrap_or(""))
             .stdin(Stdio::piped())
@@ -2155,4 +2159,318 @@ fn graph_wait_reports_live_task_transitions_and_delivery_files() -> anyhow::Resu
         peer.cancel().await?;
         Ok(())
     })
+}
+
+#[test]
+fn invalid_surface_outputs_explain_exact_repair_and_roll_back_batch() {
+    let f = Fixture::graph_task();
+    for (save, outputs) in [
+        (false, json!(["response", "document"])),
+        (true, json!(["response"])),
+        (true, json!(["document", "response"])),
+    ] {
+        let mut node = Fixture::surface("confirm");
+        if save {
+            node["save"] = json!({"node":"writer","port":"page"});
+        }
+        node["outputs"] = outputs.clone();
+        let error = f
+            .graph(
+                "submit",
+                json!({"base_revision":0,"idempotency_key":"bad-panel",
+            "nodes":[Fixture::surface("first"),node]}),
+            )
+            .unwrap_err();
+        let expected = if save {
+            json!(["response", "document"])
+        } else {
+            json!(["response"])
+        };
+        for part in [
+            "Node 'confirm'",
+            if save {
+                "has a save binding"
+            } else {
+                "has no save binding"
+            },
+            &format!("Expected outputs {expected}, got {outputs}"),
+            &format!("write \"outputs\":{expected}"),
+            "choice",
+            "inputs.ui",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+        let state = f.graph("state", json!({})).unwrap();
+        assert_eq!(state["nodes"], json!({}));
+        assert_eq!(state["revision"], 0);
+    }
+}
+
+#[test]
+fn delegated_plan_loop_is_static_transactional_and_cursor_ordered() -> anyhow::Result<()> {
+    let mut f = Fixture::graph_task();
+    f.turn = Some(
+        f.call(&["permission", "begin", "--task", "task"])["turn"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
+    f.insert(
+        "admission",
+        "worker",
+        json!({"manifest":{"schema":"an.spool/v1","inputs":[],"outputs":[]}}),
+    );
+    f.insert(
+        "task",
+        "task",
+        json!({"work":{"test@demo":"work","test@worker":"work"},"inputs":{"package":"panel","private":"panel"}}),
+    );
+    let token = f.call(&["permission", "delegate", "--task", "task"])["agent_token"].clone();
+    for action in ["enable", "review"] {
+        let mut denied = Command::new(env!("CARGO_BIN_EXE_an"))
+            .env("AN_HOME", &f.root)
+            .env_remove("AN_TURN")
+            .env("AN_AGENT_TOKEN", token.as_str().unwrap())
+            .args(["plan", action, "--task", "task"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        use std::io::Write;
+        denied.stdin.take().unwrap().write_all(b"{}")?;
+        assert!(String::from_utf8_lossy(&denied.wait_with_output()?.stderr).contains("controller"));
+    }
+    let denied = json!({"operation":"preview","origin":"task-input:private","source":{"input":"private"},"destination":"studio"});
+    let prior = f.propose(json!([denied]));
+    f.decide_intent(&prior, json!(["deny"]));
+    f.call(&["plan", "enable", "--task", "task"]);
+    tokio::runtime::Runtime::new()?.block_on(exercise_plan_loop(&f, token.as_str().unwrap()))
+}
+
+async fn exercise_plan_loop(f: &Fixture, token: &str) -> anyhow::Result<()> {
+    use rmcp::{model::CallToolRequestParams, transport::TokioChildProcess, ServiceExt};
+    let cmd = ["plan", "review", "--task", "task"];
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_an"));
+    command
+        .args(["mcp", "--task", "task"])
+        .env("AN_HOME", &f.root)
+        .env_remove("AN_TURN")
+        .env("AN_AGENT_TOKEN", token);
+    let peer = ().serve(TokioChildProcess::new(command)?).await?;
+    let call = async |name: &'static str, args: Value| {
+        let response = peer
+            .call_tool(
+                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await?;
+        let text = &response.content[0].as_text().unwrap().text;
+        anyhow::ensure!(response.is_error != Some(true), "{text}");
+        Ok::<Value, anyhow::Error>(serde_json::from_str(text)?)
+    };
+    for (name, args) in [
+        ("an_run", json!({"argv":["demo"]})),
+        ("an_publish", json!({"run":"r"})),
+        (
+            "an_handoff",
+            json!({"run":"r","recipient_spool":"test@worker"}),
+        ),
+    ] {
+        assert!(call(name, args)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("an_plan_propose"));
+    }
+    let run = json!({"id":"job","kind":"run","spool":"test@worker","after":["confirm"],"argv":["demo"],"outputs":[]});
+    let mut denied_panel = Fixture::surface("restricted");
+    denied_panel["inputs"]["ui"] = json!({"input":"private"});
+    let nodes = json!([Fixture::surface("confirm"),run,denied_panel,{"id":"publish","kind":"delivery","inputs":{"file":{"input":"package"}},"outputs":[]}]);
+    let routes = json!([{"operation":"preview","origin":"task-input:package","source":{"input":"package"},"destination":"studio"},
+            {"operation":"publish","origin":"task-input:package","source":{"input":"package"},"destination":"task"},
+            {"operation":"preview","origin":"task-input:private","source":{"input":"private"},"destination":"studio"}]);
+    let mut draft = json!({"previous_plan_revision":0,"base_revision":0,"idempotency_key":"first","nodes":nodes,
+            "steps":[{"node":"job","description":"Process the confirmed input"}],"routes":routes});
+    let mut dynamic = draft.clone();
+    dynamic["nodes"][1]["kind"] = json!("expand");
+    assert!(call("an_plan_propose", dynamic)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("an_plan_propose"));
+    let propose = async |d: Value| call("an_plan_propose", d).await;
+    let wait = async |after: Value| {
+        call("an_graph_wait", json!({"after":after,"timeout_seconds":0})).await
+    };
+    let review = |plan: &Value, action: &str, key: &str, feedback: Option<&str>| {
+        let mut args = json!({"plan_id":plan["plan_id"],"plan_revision":plan["plan_revision"],"digest":plan["digest"],"action":action,"idempotency_key":key});
+        if let Some(text) = feedback {
+            args["feedback"] = json!(text);
+        }
+        f.json_command(&cmd, args)
+    };
+    let mut out_of_order = draft.clone();
+    out_of_order["nodes"].as_array_mut().unwrap().push(json!({"id":"next","kind":"run","spool":"test@worker","after":["job"],"argv":["demo"],"outputs":[]}));
+    out_of_order["steps"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"node":"next","description":"Use prior result"}));
+    assert!(propose(out_of_order)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("dependency order"));
+    let first = propose(draft.clone()).await?;
+    assert_eq!(first, propose(draft.clone()).await?);
+    let state = call("an_graph_state", json!({})).await?;
+    assert_eq!(state["activity"], json!({}));
+    assert_eq!(state["nodes"], json!({}));
+    assert_eq!(wait(json!(0)).await?["reason"], "awaiting_plan_review");
+    assert!(review(&first, "changes_requested", "review", None).is_err());
+    assert!(review(&first, "changes_requested", "review", Some("  ")).is_err());
+    let text = "Keep the FAQ to at most two questions.";
+    let feedback = review(&first, "changes_requested", "review", Some(text)).unwrap();
+    draft["idempotency_key"] = json!("second");
+    draft["previous_plan_revision"] = json!(1);
+    let second = propose(draft.clone()).await?;
+    let rejected = review(&second, "rejected", "reject", None).unwrap();
+    assert_eq!(
+        review(&second, "rejected", "reject", None).unwrap(),
+        rejected
+    );
+    draft["idempotency_key"] = json!("third");
+    draft["previous_plan_revision"] = json!(2);
+    let third = propose(draft).await?;
+    assert!(review(&second, "run", "stale", None).is_err());
+    let approved = review(&third, "run", "approve", None).unwrap();
+    assert!(review(&third, "rejected", "race", None).is_err());
+    let event = wait(first["cursor"].clone()).await?;
+    for (key, expected) in [
+        ("reason", json!("review_feedback")),
+        ("stage", json!("plan")),
+        ("action", json!("changes_requested")),
+        ("feedback", json!(text)),
+        ("plan_id", first["plan_id"].clone()),
+        ("plan_revision", json!(1)),
+        ("review_id", feedback["review_id"].clone()),
+        ("cursor", feedback["cursor"].clone()),
+    ] {
+        assert_eq!(event[key], expected);
+    }
+    assert_eq!(wait(event["cursor"].clone()).await?["action"], "rejected");
+    assert_eq!(
+        wait(rejected["cursor"].clone()).await?["reason"],
+        "plan_approved"
+    );
+    assert_eq!(
+        call("an_graph_state", json!({})).await?["activity"],
+        json!({})
+    );
+    let current = call("an_plan_get", json!({})).await?;
+    assert_eq!(current["review"]["review_id"], approved["review_id"]);
+    assert_eq!(
+        f.call(&["plan", "show", "--task", "task", "--revision", "1"])["review"]["feedback"],
+        text
+    );
+    let submit = json!({"plan_id":third["plan_id"],"plan_revision":3,"digest":third["digest"],"nodes":nodes,"base_revision":0,"idempotency_key":"submit"});
+    for key in [
+        "argv",
+        "digest",
+        "plan_revision",
+        "retry",
+        "base_revision",
+        "decision_receipt",
+    ] {
+        let mut bad = submit.clone();
+        match key {
+            "argv" => bad["nodes"][1]["argv"] = json!(["changed"]),
+            "digest" => bad[key] = json!("bad"),
+            "retry" => bad[key] = json!(["other"]),
+            "decision_receipt" => bad[key] = json!("missing"),
+            _ => bad[key] = json!(2),
+        }
+        assert!(call("an_graph_submit", bad).await.is_err());
+    }
+    // Changing the task input invalidates the signed context even with identical node JSON.
+    f.db.execute("UPDATE objects SET body=json_set(body,'$.inputs.package','replacement') WHERE kind='task' AND id='task'",[])?;
+    assert!(call("an_graph_submit", submit.clone()).await.is_err());
+    f.db.execute("UPDATE objects SET body=json_set(body,'$.inputs.package','panel') WHERE kind='task' AND id='task'",[])?;
+    let receipt = call("an_graph_submit", submit.clone()).await?;
+    assert_eq!(receipt["status"], "accepted");
+    assert_eq!(receipt, call("an_graph_submit", submit.clone()).await?);
+    let mut different = submit;
+    different["idempotency_key"] = json!("again");
+    assert!(call("an_graph_submit", different).await.is_err());
+    let state = call("an_graph_state", json!({})).await?;
+    assert_eq!(state["revision"], 1);
+    assert_eq!(state["activity"]["restricted"]["status"], "failed");
+    assert!(state["activity"]["restricted"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Denied by turn intent"));
+    assert_eq!(state["activity"]["confirm"]["status"], "waiting");
+    assert_eq!(
+        state["activity"]["publish"]["status"],
+        "permission_required"
+    );
+    assert_eq!(call("an_plan_get", json!({})).await?["status"], "consumed");
+    // Publications and reviews share one cursor; a later review cannot hide the delivery.
+    f.decide_graph("once");
+    let mut followup = json!({"base_revision":1,"previous_plan_revision":3,"idempotency_key":"followup","nodes":[Fixture::surface("later")],"steps":[],"routes":[routes[0]]});
+    let fourth = propose(followup.clone()).await?;
+    review(&fourth, "rejected", "last-reject", None).unwrap();
+    let delivery = wait(state["cursor"].clone()).await?;
+    assert_eq!(delivery["reason"], "completed");
+    assert!(delivery["cursor"].as_u64().unwrap() < fourth["cursor"].as_u64().unwrap());
+    assert_eq!(
+        wait(delivery["cursor"].clone()).await?["action"],
+        "rejected"
+    );
+
+    followup["previous_plan_revision"] = json!(4);
+    followup["idempotency_key"] = json!("fresh");
+    let fifth = propose(followup.clone()).await?;
+    review(&fifth, "run", "approve-fifth", None).unwrap();
+    f.graph(
+        "instruct",
+        json!({"text":"Use a revised input","revision":1}),
+    )
+    .unwrap();
+    let obsolete = json!({"plan_id":fifth["plan_id"],"plan_revision":5,"digest":fifth["digest"],"base_revision":1,"nodes":followup["nodes"],"idempotency_key":"obsolete"});
+    assert!(call("an_graph_submit", obsolete)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("instruction"));
+    peer.cancel().await?;
+    Ok(())
+}
+
+#[test]
+fn minutes_graph_admission_without_plan_mode_uses_existing_submit_contract() {
+    let f = Fixture::graph_task();
+    let image = "minutes-organize@demo";
+    f.insert(
+        "task",
+        "task",
+        json!({"work":{image:"work"},"inputs":{"minutes.json":"minutes"}}),
+    );
+    f.insert(
+        "admission",
+        "demo",
+        json!({"manifest":{"schema":"an.spool/v1","inputs":[{"name":"minutes","required":true}]}}),
+    );
+    f.graph("control", json!({"action":"pause"})).unwrap();
+    let route = json!({"operation":"input","origin":"task-input:minutes.json","destination":image,"source":{"input":"minutes.json"}});
+    let card = f.propose(json!({"turn_scope":[route]}));
+    f.decide_intent(&card, json!(["allow"]));
+    let submission = json!({"idempotency_key":"organize","base_revision":0,"nodes":[{
+        "id":"organize","kind":"run","spool":image,"argv":["python3","/spool/code/process.py","--provenance"],
+        "inputs":{"minutes":{"input":"minutes.json"}},"outputs":["summary.json","blocks.json"]}]});
+    let receipt = f.graph("submit", submission.clone()).unwrap();
+    assert_eq!(receipt["status"], "accepted");
+    assert_eq!(receipt, f.graph("submit", submission).unwrap());
+    assert_eq!(
+        f.graph("state", json!({})).unwrap()["activity"]["organize"]["status"],
+        "queued"
+    );
 }

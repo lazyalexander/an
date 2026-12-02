@@ -153,6 +153,8 @@ impl Gateway {
                 self.wait_graph(&args).await?
             } else if matches!(op, "graph_submit" | "graph_state" | "graph_say") {
                 crate::graph::dispatch(&self.task, op, &args)?
+            } else if matches!(op, "plan_propose" | "plan_get") {
+                crate::graph::plan::execute(&self.task, op, &args)?
             } else if op == "catalog" {
                 let mut db = connect()?;
                 let tx = db.transaction()?;
@@ -161,6 +163,11 @@ impl Gateway {
             } else if op == "scope_propose" {
                 let mut db = connect()?;
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                ensure!(
+                    get(&tx, "task", &self.task)?["plan_review_required"] != true,
+                    "{}",
+                    crate::graph::plan::REQUIRED
+                );
                 let mut scope = json!({"turn_scope": args["routes"]});
                 if let Some(cursor) = args.get("instruction_cursor") {
                     scope["instruction_cursor"] = cursor.clone();
@@ -219,6 +226,11 @@ impl Gateway {
         {
             let mut db = connect()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure!(
+                get(&tx, "task", &self.task)?["plan_review_required"] != true,
+                "{}",
+                crate::graph::plan::REQUIRED
+            );
             ensure!(self.allowed(&tx, route)?, "Tool grant is stale");
             let tool_ref = format!("{}/{}", route.server, route.raw);
             let source = if route.transfer {
@@ -409,6 +421,18 @@ impl ServerHandler for Gateway {
             .map_err(|e| ErrorData::invalid_request(e.to_string(), None))?;
         let mut tools = self.builtins.values().cloned().collect::<Vec<_>>();
         let db = connect().map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let task = get(&db, "task", &self.task)
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        if task["plan_review_required"] == true {
+            tools.retain(|t| {
+                !matches!(
+                    t.name.as_ref(),
+                    "an_scope_propose" | "an_run" | "an_publish" | "an_handoff"
+                )
+            });
+            return Ok(ListToolsResult::with_all_items(tools));
+        }
+        tools.retain(|t| !matches!(t.name.as_ref(), "an_plan_propose" | "an_plan_get"));
         for r in self.routes.values() {
             if self.allowed(&db, r).unwrap_or(false)
                 && self

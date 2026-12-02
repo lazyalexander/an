@@ -167,6 +167,16 @@ fn gate_inner(
         }
         None => crate::intent::Match::Standard,
     };
+    // A changed stamp may invalidate the intent card before a delivery becomes ready.
+    // Keep publication individual in a reviewed task even under a default-allow policy.
+    let intent = if op == "publish"
+        && get(db, "task", task)?["plan_review_required"] == true
+        && intent != crate::intent::Match::Pending
+    {
+        crate::intent::Match::Ask
+    } else {
+        intent
+    };
     let waiting = intent == crate::intent::Match::Pending;
     let individual = approval.is_some()
         || (prior.is_some() && explicit_ask)

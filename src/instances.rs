@@ -179,6 +179,12 @@ fn dispatch_context(
 ) -> Result<Value> {
     let graph_attempt = context.graph.map(|g| g.attempt);
     let t = get(db, "task", task)?;
+    if t["plan_review_required"] == true
+        && graph_attempt.is_none()
+        && matches!(op, "run" | "publish" | "handoff")
+    {
+        bail!("{}", crate::graph::plan::REQUIRED);
+    }
     if t["closed"] == true {
         ensure!(
             matches!(op, "state" | "status" | "unload" | "skill" | "log"),
