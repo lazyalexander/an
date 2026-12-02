@@ -32,3 +32,197 @@ sources = ["src/provenance/access.rs", "src/provenance/access/grant.rs", "src/pr
 adapter = "src/provenance/access/record.rs"
 storage_kind = "provenance_grant"
 negative_fixture = "tests/fixtures/grant-direct-store.rs"
+
+[evidence_projection]
+# Entries are repository path::function (including inline modules). "Private"
+# means the raw value before task, producer authority and cursor projection:
+# objects.graph nodes' execution definitions (argv, inputs' revisions, grants,
+# panel declarations/actions), activity by node/attempt (IDs, bindings, outputs,
+# responses, errors, requests and nested run/model evidence), events including
+# data, links and membership, and plan context. This includes unknown keys in
+# those containers, graph_ready/draft/delivery, publication_release, model_call
+# rows (input/output, usage, errors, backend details), request scope/details,
+# routes/stamps and graph_evidence_request links. graph_submission/message and
+# plan_idempotency receipts, plan_revision/state/review and the pv_point.event,
+# pv_node and pv_node_history copies carry the same evidence. Public topology,
+# position/status or published discovery metadata may be projected from them.
+# The intent, intent_history and instruction_selection kinds contain scoped
+# routes, previous decisions and selected material references.
+#
+# Step 1 is a tripwire for common source patterns. Steps 2 and 3 enforce the
+# boundaries with closed response types and borrowed-transaction APIs.
+# Simple aliases such as let g = graph,
+# serde_json::to_string(&g), json!({"raw": g}) in a JSON builder and direct
+# returns like g.get("private").cloned() are checked. Destructuring, reassignment,
+# chains on opaque helper results, closure/iterator bindings, complex block
+# tails and JSON assembled in a unit-returning helper can hide a value's origin.
+# Formatting checks read literal Rust format strings. Macro expansion,
+# computed format strings/field names and dynamic SQL are outside the scan.
+sources = [
+  "src/graph/view.rs::project_graph", # In-place checkpoint/event projection; step 2 narrows whole-event copies.
+  "src/graph/view.rs::project_activity", # Historical and live attempt fields.
+  "src/graph/view.rs::project_definition", # Execution references in node definitions.
+  "src/graph/view.rs::event_at", # Retrieve event at an exact cursor for the visibility check.
+  "src/graph/view.rs::task", # Host task view.
+  "src/graph/view.rs::requests", # Current graph and evidence requests.
+  "src/graph/view.rs::timeline", # User-facing event fields.
+  "src/graph/view.rs::stage", # Titles and status of submitted/expanded nodes.
+  "src/graph/projections.rs::read", # Conversation and plan-event pages.
+  "src/graph/evidence.rs::publication_authority", # Recover a delivery's producer.
+  "src/graph/evidence.rs::ready", # Ready checkpoint with publication authority.
+  "src/graph/wait.rs::snapshot", # Wake reason and visible event data.
+  "src/graph/wait.rs::delivery", # Files and cursor in a completion wake.
+  "src/graph/model.rs::history", # Authority-filtered model ledger; step 2 narrows whole-row copies.
+  "src/graph/sources.rs::read", # Lineage and gated bytes; step 2 fixes same-task discovery here.
+  "src/graph/surfaces.rs::handle", # Active panel, draft and response status.
+  "src/graph/surfaces.rs::package", # Materialize the panel/delivery package.
+  "src/graph/deliveries.rs::list", # Published workspace delivery records.
+  "src/graph/deliveries.rs::open_or_resume", # Open package or resume receipt.
+  "src/store.rs::deliveries", # Rowid-paged workspace publication listing.
+  "src/graph/instructions.rs::instruct", # Return the recorded position context.
+  "src/graph/control.rs::apply", # Stop receipt with cancelled nodes and run IDs.
+  "src/graph/confirmation.rs::declare", # Build the two displayed actions.
+  "src/graph/confirmation.rs::record", # Freeze the corresponding confirmation receipts.
+  "src/graph/plan.rs::context", # Instruction and position embedded in a plan.
+  "src/graph/plan.rs::latest_instruction", # Visible instruction used by plan and wait.
+  "src/graph/plan.rs::execute", # Plan response and authorized receipt replay.
+  "src/graph/plan.rs::show", # Immutable revision with its mutable review state.
+  "src/graph/plan.rs::propose", # Proposal receipt and instruction links.
+  "src/graph/plan.rs::review", # Controller review receipt.
+  "src/permission.rs::pending", # Current-turn request list.
+  "src/permission.rs::apply", # Request preview and decision responses.
+  "src/permission.rs::cursors", # Project cursor and pause state per task.
+  "src/intent.rs::show", # Read the task's intent card only for the current permission stamp.
+  "src/provenance/decisions/history.rs::view", # As-of event, definitions and attempts.
+  "src/provenance/decisions/history.rs::decide", # Seen and accepted positions in receipt.
+  "src/provenance/instruction.rs::visible", # Authorized historical instruction payload.
+  "src/provenance/instruction.rs::read", # Check the cursor right and reauthorize every selected block and recipient.
+  "src/provenance/material.rs::resolve", # Execution/bindings captured into admitted material.
+  "src/provenance/query.rs::describe", # Project the captured material for its reader.
+  "src/provenance/query.rs::changes", # Visible events linked to a decision.
+  "src/provenance/query.rs::published_files", # Resolve bindings for published-file queries.
+  "src/provenance/release.rs::submit", # Publication approval/previous receipt.
+  "src/provenance/snapshot.rs::create", # Freeze historical position, attempt and status.
+]
+# Conservative matches on JSON used internally or already projected upstream.
+# Permit only the named expression, never the surrounding function as an exit.
+internal_outputs = [
+  'src/cli.rs::display | println!("{value}")', # Print the response already chosen by the CLI caller.
+  'src/cli/decision.rs::execute | eprintln!("{}", serde_json::to_string_pretty(row)?)', # Display the projected host-state row.
+  'src/cli/decision.rs::execute | serde_json::to_string_pretty(row)', # CLI reads graph::host(state).
+  'src/cli/decision.rs::execute | display(json!(waiting))', # Same projected panel list.
+  'src/graph/admission.rs::resolve_panel | json!({"declaration":panel,"code_revision":admission["code_revision"],"manifest_digest":admission["manifest_digest"]})', # Freeze admitted panel.
+  'src/graph/admission.rs::resolve_panel | Ok(stored)', # Node definition stored during admission.
+  '''src/graph/admission.rs::validate_nodes | bail!("Invalid surface outputs: Node '{id}' (surface) has {binding}. Expected outputs {expected}, got {}. For {panel} write \"outputs\":{expected} in that order. Declared input bindings: [{inputs}].", node["outputs"])''', # Reports fields from the proposed surface in this submission.
+  'src/instances.rs::dispatch_context | bail!("{}", crate::graph::plan::REQUIRED)', # Static plan requirement message.
+  'src/provenance/release.rs::selection | Ok(versions.values().next().unwrap())', # Select the version for validation.
+  'src/graph/attempt.rs::next | Ok(queued(number))', # New internal attempt.
+  'src/graph/scheduler.rs::bindings | Ok(Some(result))', # Resolved input ports.
+  'src/graph/scheduler/run.rs::recover_binding | Ok(Some(saved.clone()))', # Same-attempt binding.
+  'src/graph/plan.rs::target | Ok(plan)', # Internal review precondition.
+  'src/graph/plan.rs::validate_static | format!("{label}: {nodes:?}")', # Validation error lists affected node IDs.
+  'src/graph/model.rs::schedule | format!("model:{}", field(node, "model")?)', # Internal permission destination.
+  'src/intent/followup.rs::prepare | Ok((latest, Vec::new()))', # First route cursor.
+  'src/intent/followup.rs::prepare | Ok((latest, history))', # Existing route cursor and intent history.
+  'src/intent.rs::decide | Ok(card)', # Intent card assembled by the permission adapter.
+  'src/provenance/release.rs::authorized | Ok(Some(record))', # Publisher consumes the receipt.
+]
+pending_removal = [
+  "src/graph.rs::dispatch", # Step 2: whole mutable state and stored submission receipt.
+  "src/graph.rs::say", # Step 2: graph_message replay without original-event projection.
+  "src/graph/attempt.rs::read", # Step 2: CleanupTarget's error exposes the stored attempt ID.
+]
+negative_fixture = "tests/fixtures/graph-private-response.rs"
+
+[graph_transition]
+# A checkpoint writes objects(kind='graph') and the trigger-owned pv_point,
+# pv_node and pv_node_history. Companion writes include submission/message
+# receipts, plan and surface state, requests/consumption, publication/ready
+# records, model reservations, per-port revisions, instruction selections and provenance flow/product. Grant and effect rows record permission consumption.
+# Shared request rows are checked conservatively even in non-graph operations.
+# Cannot catch arbitrary imports/re-exports, function pointers, macro-generated
+# calls or writes through dynamic SQL. Helper calls use the first argument as
+# the database handle. Local transaction recognition covers simple bindings.
+# Callers inherit writes through that handle, including calls to an owner that
+# also writes on its argument. A locally owned transaction stays at its owner.
+sources = [
+  "src/graph.rs::dispatch", # Submission + idempotency, and say + message receipt.
+  "src/graph/host.rs::host", # Commits instruct/control/finish after borrowed writes.
+  "src/graph/plan.rs::execute", # Plan state and replay record.
+  "src/graph/surfaces.rs::handle", # View, draft, answer and confirmation settlement.
+  "src/graph/scheduler.rs::advance", # Activity, events and history checkpoint.
+  "src/graph/scheduler.rs::wake", # Reconcile abandoned model sends on the scheduler connection, including after task closure.
+  "src/graph/scheduler/expansion.rs::accept_expansion", # Admission or pending gate with checkpoint.
+  "src/graph/sources.rs::read", # Evidence permission request or its consumption.
+  "src/graph/model.rs::worker", # External send intent and later settlement.
+  "src/graph/model.rs::reconcile_sends", # Autocommit unknown outcome after loss of worker.
+  "src/graph/model.rs::release_unsent", # Withdraw provably unsent reservation; also used under control's tx.
+  "src/instances/worker.rs::start", # Durable handoff/flow for worker start.
+  "src/instances/runs.rs::publish", # Settle the publish/handoff gate and run together.
+  "src/instances/runs.rs::log", # Commit the log access request or its consumption.
+  "src/mcp.rs::invoke", # Record the tool permission request or authorized call before forwarding.
+  "src/permission.rs::apply", # User decision and intent_decided graph event.
+  "src/provenance/mod.rs::dispatch", # Decision/registration receipt and graph event.
+  "src/provenance/export.rs::run", # Export permission request and settlement.
+  # Unit/benchmark data under src/ are scanned too. Each entry owns only its fixture DB setup.
+  "src/graph/plan.rs::tests::new_instruction_retires_blocked_publication_and_preserves_started_work", # Pending request.
+  "src/graph/plan.rs::tests::followup_proposal_rejects_superseded_order_and_input_dependencies", # In-memory invalidation and proposal fixtures.
+  "src/graph/view.rs::timeline_tests::timeline", # Historical ready marker.
+  "src/instances/tests.rs::named_inputs_preserve_approvals_and_tickets_until_all_ports_commit", # Port approvals.
+  "src/instances/tests.rs::run_recovery_preserves_full_mcp_result_binding", # Stored checkpoint.
+  "src/provenance/benchmark.rs::projections", # Historical rows for the benchmark.
+  "src/provenance/export.rs::tests::both_delivery_forms_require_the_producing_reviews_evidence", # Delivery record.
+  "src/provenance/instruction.rs::tests::instruction_selection_is_task_local_and_rechecks_material_access", # Instruction graph.
+  "src/provenance/tests.rs::receipt_replay_and_frozen_graph_position", # Graph/decision transaction.
+  "src/provenance/tests.rs::decision_sources_withhold_triggered_event_after_rotation", # Triggered event.
+  "src/store/gc.rs::tests::unfinished_send_and_interrupted_sweep_can_both_be_retried", # Model ledger.
+]
+# Legacy signatures take &Connection via Transaction's Deref. These exact
+# helpers may write through their parameter; they are never commit owners.
+# A new helper taking &Transaction directly needs no entry here.
+borrowers = [
+  "src/graph.rs::intent_decided", # Append scope-decision event.
+  "src/graph.rs::say", # Message and replay receipt.
+  "src/graph/control.rs::apply", # Control checkpoint under host.
+  "src/graph/control.rs::request_stop", # Withdraw unsent model calls on the host control transaction.
+  "src/graph/control.rs::finish", # Graph closure under host.
+  "src/graph/instructions.rs::instruct", # Instruction checkpoint under host.
+  "src/graph/scheduler.rs::recover_deliveries", # Reconcile before instruction cursor.
+  "src/graph/model.rs::observe", # Withdraw an unsent reservation on the supplied connection.
+  "src/graph/confirmation.rs::record", # Release bound to panel answer.
+  "src/graph/plan.rs::consume", # Spend approved revision during submit.
+  "src/graph/plan.rs::propose", # Revision and pending state.
+  "src/graph/plan.rs::review", # Review and updated plan state.
+  "src/graph/plan.rs::invalidate", # Retire plan and its approval requests.
+  "src/intent.rs::decide", # Resolve routes and linked requests.
+  "src/intent.rs::approve_plan", # Apply route decisions under the plan owner's transaction.
+  "src/permission/flows.rs::gate_inner", # Allocate/consume permission records.
+  "src/permission/flows.rs::gate", # Delegate a single optional flow to gate_flows.
+  "src/permission/flows.rs::gate_flows", # Check the required flows through gate_inner.
+  "src/permission/flows.rs::disclosure_gate", # Request or consume disclosure approval.
+  "src/permission/flows.rs::graph_gate", # Apply a graph route through gate_inner.
+  "src/permission/flows.rs::review_gate", # Apply prior review approval through gate_inner.
+  "src/permission.rs::retire_attempt_requests", # Supersede requests for an attempt.
+  "src/provenance/release.rs::submit", # Store publication approval.
+  "src/provenance/decisions/history.rs::proposed", # Append registered-version event.
+  "src/provenance/publication.rs::publish", # Published version links.
+  "src/provenance/flow.rs::record", # Store port flow.
+  "src/provenance/flow.rs::produced", # Store produced version.
+  "src/provenance/access/grant.rs::grant", # Gate the delegated rights during grant issuance.
+  "src/provenance/access/grant.rs::prepare_review", # Obtain approval for a review's disclosures.
+  "src/provenance/access/grant.rs::prepare_return", # Gate the review's return to the inbox.
+  "src/provenance/access/grant.rs::prepare_mandate", # Gate mandate use in the grant transaction.
+  "src/provenance/material.rs::admit", # Gate review material admission.
+  "src/provenance/instruction.rs::capture", # Persist the private selection on the instruction writer's connection.
+  "src/provenance/snapshot.rs::authorize", # Gate inspection of frozen snapshot blocks.
+  "src/workspace/inbox.rs::authorize", # Apply the review or disclosure gate for the inbox item.
+]
+pending_removal = [
+  "src/graph/model.rs::schedule", # Step 3: request/budget/reservation before activity checkpoint.
+  "src/graph/scheduler.rs::step", # Step 3: forwards the scheduler connection to model observation and model/run reservation before checkpoint.
+  "src/graph/scheduler/presentation.rs::schedule", # Step 3: gate, publication and ready row before checkpoint.
+  "src/graph/scheduler/run.rs::project_run_outputs", # Step 3: port revisions before scheduler checkpoint.
+  "src/graph/scheduler/run.rs::schedule", # Step 3: autocommit driver reservation before run admission.
+  "src/instances/submission.rs::submit", # Step 3: graph port approval/run reservation before checkpoint and launch.
+]
+negative_fixture = "tests/fixtures/graph-standalone-commit.rs"
