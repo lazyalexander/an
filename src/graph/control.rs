@@ -37,7 +37,7 @@ pub(super) struct AppliedControl {
 }
 
 pub(super) fn apply(
-    tx: &Connection,
+    tx: &rusqlite::Transaction,
     task: &str,
     record: &Value,
     graph: &mut Value,
@@ -73,7 +73,7 @@ pub(super) fn apply(
     Ok(AppliedControl { receipt, stop })
 }
 
-fn request_stop(tx: &Connection, task: &str, graph: &mut Value) -> Result<StopPlan> {
+fn request_stop(tx: &rusqlite::Transaction, task: &str, graph: &mut Value) -> Result<StopPlan> {
     let mut plan = StopPlan::default();
     // Record cancellation under the task lock before any fallible runtime
     // calls. A worker waiting to start sees the stop intent after restart.

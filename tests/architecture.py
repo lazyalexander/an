@@ -12,14 +12,7 @@ import graph_boundaries as graph
 
 ROOT = Path(__file__).resolve().parents[1]
 # Retire these ceilings with their corresponding pending_removal entries.
-PENDING_WRITE_LIMITS = {
-    "src/graph/model.rs::schedule": 4,  # Three commits and observe(db, ...) after reservation.
-    "src/graph/scheduler.rs::step": 3,  # observe, model::schedule and run::schedule on db.
-    "src/graph/scheduler/presentation.rs::schedule": 2,
-    "src/graph/scheduler/run.rs::project_run_outputs": 1,
-    "src/graph/scheduler/run.rs::schedule": 1,
-    "src/instances/submission.rs::submit": 3,
-}
+PENDING_WRITE_LIMITS = {}
 FIELDS = {
     "domain": {"source": str, "dependencies": list, "negative_fixture": str},
     "provenance": {"entries": dict, "callers": list, "adapter_api": list, "storage_prefix": str},

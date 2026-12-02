@@ -107,7 +107,6 @@ internal_outputs = [
   'src/graph/admission.rs::resolve_panel | json!({"declaration":panel,"code_revision":admission["code_revision"],"manifest_digest":admission["manifest_digest"]})', # Freeze admitted panel.
   'src/graph/admission.rs::resolve_panel | Ok(stored)', # Node definition stored during admission.
   '''src/graph/admission.rs::validate_nodes | bail!("Invalid surface outputs: Node '{id}' (surface) has {binding}. Expected outputs {expected}, got {}. For {panel} write \"outputs\":{expected} in that order. Declared input bindings: [{inputs}].", node["outputs"])''', # Reports fields from the proposed surface in this submission.
-  'src/instances.rs::dispatch_context | bail!("{}", crate::graph::plan::REQUIRED)', # Static plan requirement message.
   'src/provenance/release.rs::selection | Ok(versions.values().next().unwrap())', # Select the version for validation.
   'src/graph/attempt.rs::next | Ok(queued(number, owner))', # New internal attempt.
   'src/graph/scheduler.rs::bindings | Ok(Some(result))', # Resolved input ports.
@@ -140,13 +139,12 @@ sources = [
   "src/graph/host.rs::host", # Commits instruct/control/finish after borrowed writes.
   "src/graph/plan.rs::execute", # Plan state and replay record.
   "src/graph/surfaces.rs::handle", # View, draft, answer and confirmation settlement.
-  "src/graph/scheduler.rs::advance", # Activity, events and history checkpoint.
-  "src/graph/scheduler.rs::wake", # Reconcile abandoned model sends on the scheduler connection, including after task closure.
+  "src/graph/scheduler/transition.rs::transition_event", # Commits the effect with its graph checkpoint.
   "src/graph/scheduler/expansion.rs::accept_expansion", # Admission or pending gate with checkpoint.
   "src/graph/sources.rs::read", # Evidence permission request or its consumption.
-  "src/graph/model.rs::worker", # External send intent and later settlement.
-  "src/graph/model.rs::reconcile_sends", # Autocommit unknown outcome after loss of worker.
-  "src/graph/model.rs::release_unsent", # Withdraw provably unsent reservation; also used under control's tx.
+  "src/graph/model.rs::execute", # External send intent and later settlement.
+  "src/graph/model.rs::reconcile_sends", # Settle unknown outcome after loss of worker.
+  "src/instances/submission.rs::submit_direct", # Direct instance API reservation and launch settlement.
   "src/instances/worker.rs::start", # Durable handoff/flow for worker start.
   "src/instances/runs.rs::publish", # Settle the publish/handoff gate and run together.
   "src/instances/runs.rs::log", # Commit the log access request or its consumption.
@@ -154,6 +152,10 @@ sources = [
   "src/permission.rs::apply", # User decision and intent_decided graph event.
   "src/provenance/mod.rs::dispatch", # Decision/registration receipt and graph event.
   "src/provenance/export.rs::run", # Export permission request and settlement.
+  "src/graph/scheduler/crash_tests.rs::scheduler_commit_boundaries_survive_restart", # Isolated child process fixture setup.
+  "src/graph/model/crash_tests.rs::model_send_crashes_preserve_unknown_without_resending", # Isolated worker fixture setup.
+  "src/graph/scheduler/crash_tests.rs::policy_rotation_cannot_split_a_presentation_transition", # Isolated two-connection fixture setup.
+  "src/graph/scheduler/crash_tests.rs::run_reservation_and_checkpoint_commit_before_worker_launch", # Isolated graph run fixture setup.
   # Unit/benchmark data under src/ are scanned too. Each entry owns only its fixture DB setup.
   "src/graph/projection/producer.rs::tests::legacy_surface_events_index_first_wait_per_node_and_request", # Historical ready markers.
   "src/graph/plan.rs::tests::new_instruction_retires_blocked_publication_and_preserves_started_work", # Pending request.
@@ -173,12 +175,7 @@ sources = [
 borrowers = [
   "src/graph.rs::intent_decided", # Append scope-decision event.
   "src/graph.rs::say", # Message and replay receipt.
-  "src/graph/control.rs::apply", # Control checkpoint under host.
-  "src/graph/control.rs::request_stop", # Withdraw unsent model calls on the host control transaction.
   "src/graph/control.rs::finish", # Graph closure under host.
-  "src/graph/instructions.rs::instruct", # Instruction checkpoint under host.
-  "src/graph/scheduler.rs::recover_deliveries", # Reconcile before instruction cursor.
-  "src/graph/model.rs::observe", # Withdraw an unsent reservation on the supplied connection.
   "src/graph/confirmation.rs::record", # Release bound to panel answer.
   "src/graph/plan.rs::consume", # Spend approved revision during submit.
   "src/graph/plan.rs::propose", # Revision and pending state.
@@ -190,7 +187,6 @@ borrowers = [
   "src/permission/flows.rs::gate", # Delegate a single optional flow to gate_flows.
   "src/permission/flows.rs::gate_flows", # Check the required flows through gate_inner.
   "src/permission/flows.rs::disclosure_gate", # Request or consume disclosure approval.
-  "src/permission/flows.rs::graph_gate", # Apply a graph route through gate_inner.
   "src/permission/flows.rs::review_gate", # Apply prior review approval through gate_inner.
   "src/permission.rs::retire_attempt_requests", # Supersede requests for an attempt.
   "src/provenance/release.rs::submit", # Store publication approval.
@@ -207,12 +203,5 @@ borrowers = [
   "src/provenance/snapshot.rs::authorize", # Gate inspection of frozen snapshot blocks.
   "src/workspace/inbox.rs::authorize", # Apply the review or disclosure gate for the inbox item.
 ]
-pending_removal = [
-  "src/graph/model.rs::schedule", # Step 3: request/budget/reservation before activity checkpoint.
-  "src/graph/scheduler.rs::step", # Step 3: forwards the scheduler connection to model observation and model/run reservation before checkpoint.
-  "src/graph/scheduler/presentation.rs::schedule", # Step 3: gate, publication and ready row before checkpoint.
-  "src/graph/scheduler/run.rs::project_run_outputs", # Step 3: port revisions before scheduler checkpoint.
-  "src/graph/scheduler/run.rs::schedule", # Step 3: autocommit driver reservation before run admission.
-  "src/instances/submission.rs::submit", # Step 3: graph port approval/run reservation before checkpoint and launch.
-]
+pending_removal = []
 negative_fixture = "tests/fixtures/graph-standalone-commit.rs"

@@ -354,6 +354,10 @@ def write_sites(signature, body, calls):
     ends = group_ends(masked)
     blocks = [(lo, hi) for lo, hi in ends.items() if masked[lo] == '{']
     bindings = {}
+    for closure in re.finditer(r'\|\s*(\w+)\s*:\s*&(?:rusqlite::)?Transaction\s*,[^|]*\|\s*', masked):
+        start = closure.end()
+        end = ends[start] if masked[start:start+1] == '{' else next_outside(EXPR_DELIMITER, masked, ends, start)
+        bindings.setdefault(closure[1], []).append((start, end, 'Transaction'))
     for binding in LOCAL_BINDING.finditer(masked):
         end = min((hi for lo, hi in blocks if lo < binding.start() < hi), default=len(body))
         transaction = BEGIN_TX.match(masked, binding.end())

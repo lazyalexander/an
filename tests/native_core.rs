@@ -608,21 +608,27 @@ fn inactive_turn_only_sees_public_status() {
 }
 
 #[test]
-fn superseded_save_settles_waiting_document() {
-    let f = Fixture::graph_task();
-    f.insert(
-        "graph",
-        "task",
-        json!({"revision":1,"events":[],"nodes":{
-        "s":{"id":"s","kind":"surface","save":{"node":"writer","port":"file"}},
-        "writer":{"id":"writer","kind":"run"}},
-        "activity":{"s":{"status":"saving"},"writer":{"status":"superseded"}}}),
-    );
-    assert_eq!(
-        f.graph("state", json!({})).unwrap()["activity"]["s"]["status"],
-        "superseded"
-    );
-    assert_eq!(f.graph("finish", json!({})).unwrap()["closed"], true);
+fn document_writer_terminal_state_survives_refresh_and_restart() {
+    for status in ["failed", "cancelled", "superseded"] {
+        let f = Fixture::graph_task();
+        f.insert(
+            "graph",
+            "task",
+            json!({"revision":1,"events":[],"nodes":{
+            "doc":{"id":"doc","kind":"surface","save":{"node":"writer","port":"file"}},
+            "writer":{"id":"writer","kind":"run"}},
+            "activity":{"doc":{"status":"saving"},"writer":{"status":status}}}),
+        );
+        for action in ["state", "view", "state"] {
+            let page = f.graph(action, json!({})).unwrap();
+            assert_eq!(page["activity"]["doc"]["status"], status);
+        }
+        let count: usize = f.db.query_row(
+            "SELECT count(*) FROM pv_point WHERE task='task' AND json_extract(event,'$.node')='doc' AND json_extract(event,'$.kind')=?",
+            [status], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(f.graph("finish", json!({})).unwrap()["closed"], true);
+    }
 }
 
 #[test]
@@ -3021,6 +3027,139 @@ fn supersession_retires_permission_committed_before_graph_checkpoint() -> anyhow
         "superseded"
     );
     assert_eq!(f.graph("deliveries", json!({})).unwrap(), json!([]));
+    Ok(())
+}
+
+#[test]
+fn missing_model_ledger_preserves_indeterminate_attempt() {
+    for status in ["running", "unknown"] {
+        let f = Fixture::graph_task();
+        f.insert("graph","task",json!({"revision":1,"events":[],
+            "nodes":{"n":{"kind":"model","id":"n","model":"local","inputs":{"request":{"input":"prompt"}}}},
+            "activity":{"n":{"id":"a","attempt":1,"status":status}}}));
+        for _ in 0..2 {
+            let state = f.graph("state", json!({})).unwrap();
+            assert_eq!(state["activity"]["n"]["status"], "unknown");
+            assert_eq!(state["model_calls"], json!([]));
+            assert_eq!(
+                f.call(&["permission", "pending", "--task", "task"]),
+                json!([])
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_model_ledger_charges_retry_and_sibling_against_one_call_grant() {
+    for completed in [false, true] {
+        let f = Fixture::graph_task();
+        f.insert(
+            "task",
+            "task",
+            json!({"inputs":{"prompt":"v"},
+            "model_grant":{"alias":"local","model":"fixture","budget":1}}),
+        );
+        let node = |id: &str| {
+            json!({"id":id,"kind":"model","model":"local",
+            "inputs":{"request":{"input":"prompt"}},"outputs":["result.json"]})
+        };
+        f.insert(
+            "graph",
+            "task",
+            json!({"revision":1,"events":[],
+            "nodes":{"original":node("original"),"earlier":node("earlier")},
+            "activity":{"original":{"id":"a","attempt":1,"status":"running"},
+                        "earlier":{"id":"b","attempt":1,"status":"queued"}}}),
+        );
+        if completed {
+            f.insert("model_call", "a", json!({"task":"task","node":"original","attempt":"a",
+                "state":"completed","alias":"local","output":"result","authority":fixture_authority("active")}));
+        }
+        let exhausted = "Model call budget exhausted (1/1)";
+        for _ in 0..2 {
+            let state = f.graph("state", json!({})).unwrap();
+            let activity = &state["activity"];
+            assert_eq!(
+                activity["original"]["status"],
+                if completed { "done" } else { "unknown" }
+            );
+            assert_eq!(activity["earlier"]["status"], "failed");
+            assert_eq!(activity["earlier"]["error"], exhausted);
+        }
+        if !completed {
+            f.graph(
+                "submit",
+                json!({"base_revision":1,"idempotency_key":"retry",
+                "nodes":[],"retry":["original"]}),
+            )
+            .unwrap();
+            let state = f.graph("state", json!({})).unwrap();
+            let retry = &state["activity"]["original"];
+            assert_eq!(retry["attempt"], 2);
+            assert_eq!(retry["status"], "failed");
+            assert_eq!(retry["error"], exhausted);
+        }
+        let requests: u64 =
+            f.db.query_row(
+                "SELECT count(*) FROM objects WHERE kind='request'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(requests, 0);
+    }
+}
+
+#[test]
+fn legacy_model_requests_relink_only_the_same_pending_effect() -> anyhow::Result<()> {
+    for denied in [false, true] {
+        let f = Fixture::graph_task();
+        f.insert("task","task",json!({"inputs":{"prompt":"v"},"model_grant":{"alias":"local","model":"fixture","budget":1}}));
+        let queued = json!({"revision":1,"events":[],"nodes":{"n":{"kind":"model","id":"n","model":"local",
+            "inputs":{"request":{"input":"prompt"}}}},"activity":{"n":{"id":"a","attempt":1,"status":"queued"}}});
+        f.insert("graph", "task", queued.clone());
+        let state = f.graph("state", json!({})).unwrap();
+        let id = state["activity"]["n"]["requests"]["model"]
+            .as_str()
+            .unwrap();
+        let body: String = f.db.query_row(
+            "SELECT body FROM objects WHERE kind='request' AND id=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        let mut row: Value = serde_json::from_str(&body)?;
+        for key in ["graph_attempt", "graph_port"] {
+            row.as_object_mut().unwrap().remove(key);
+        }
+        f.insert("request", id, row.clone());
+        row["id"] = json!("duplicate");
+        if denied {
+            row["state"] = json!("deny");
+        }
+        f.insert("request", "duplicate", row.clone());
+        row["id"] = json!("different");
+        row["state"] = json!("pending");
+        row["details"][1] = json!("other-input");
+        f.insert("request", "different", row);
+        let mut restored = queued;
+        if denied {
+            restored["activity"]["n"]["authority"] = state["activity"]["n"]["authority"].clone();
+            restored["activity"]["n"]["requests"]["model"] = json!(id);
+        }
+        f.insert("graph", "task", restored);
+        for _ in 0..2 {
+            let state = f.graph("state", json!({})).unwrap();
+            if denied {
+                assert_eq!(state["activity"]["n"]["status"], "failed");
+            } else {
+                assert_eq!(state["activity"]["n"]["requests"]["model"], id);
+            }
+            let pending = f.call(&["permission", "pending", "--task", "task"]);
+            let items = pending.as_array().unwrap();
+            assert_eq!(items.len(), if denied { 1 } else { 2 });
+            assert!(items.iter().any(|r| r["id"] == "different"));
+        }
+    }
     Ok(())
 }
 

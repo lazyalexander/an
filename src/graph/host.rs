@@ -17,7 +17,7 @@ pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
     let mut db = connect()?;
     let lock = instances::lock(&db, task)?;
     if matches!(action, "control" | "view" | "finish") {
-        super::model::reconcile_sends(&db, task)?;
+        super::model::reconcile_sends(&mut db, task)?;
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let t = get(&tx, "task", task)?;

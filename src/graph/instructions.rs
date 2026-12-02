@@ -5,7 +5,6 @@ use crate::{
     store::{canonical, hash, put},
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -24,7 +23,7 @@ struct PositionContext {
 
 /// Record the original words without answering a pending decision.
 pub(super) fn instruct(
-    tx: &Connection,
+    tx: &rusqlite::Transaction,
     task: &str,
     t: &Value,
     graph: &mut Value,

@@ -78,7 +78,7 @@
 - **已解决（加固第 2 步）。** 同任务已发布交付在权限轮换后仍列出可申请类型，查看证据正文时重新检查 preview/log 权限。回归用例 `same_task_published_source_types_survive_rotation`。
 - **已解决（加固第 2 步）。** 重放无 `reply_to` 的消息时，按回执游标核验原消息当前可见性。回归用例 `message_replay_without_reply_to_requires_visible_original`。
 - **已解决**：运行中权限变化会使旧唤醒的 MCP 调用及等待失效。runner 终止旧进程，在新权限下为待处理事件启动独立的 Codex 会话（`src/permission.rs`、`studio/an_host/runner.py`、`examples/agents/codex_agent.py`）。
-- 文档保存失败后，界面仍显示 `saving`（`src/graph/scheduler.rs:117`）。
+- **已解决（加固第 3 步）。** 文档写入节点失败、取消或被替代后，调度器将对应终态和事件一起提交。CLI 刷新与重启均保留终态，回归用例 `document_writer_terminal_state_survives_refresh_and_restart`。
 - 节点可见性检查需要扫描提交事件，长历史下的性能尚未测试（`src/graph/projection/visibility.rs` 的 `visible_definitions`）。
 
 架构改进方案另行评审

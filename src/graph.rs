@@ -141,6 +141,10 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
             AttemptStatus::of(state).can_retry(is_model),
             "Expected settled failed attempt"
         );
+        if is_model && state["status"] == "unknown" {
+            // An older checkpoint can be retried before its first recovery poll.
+            model::charge_missing_call(&tx, task, field(state, "id")?)?;
+        }
         *state = attempt::next(state, &evidence::digest(&permission::stamp(&tx, task)?))?;
     }
     for id in supersede {

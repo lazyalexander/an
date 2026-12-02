@@ -78,6 +78,8 @@ def exercise(root, server):
     submit("job")
     decide("once")
     wait("job","unknown")
+    for _ in range(3):
+        assert graph("state")["activity"]["job"]["status"] == "unknown"
     assert server.count == 2
     graph("submit",base_revision=1,idempotency_key="retry",nodes=[],retry=["job"])
     decide("once")

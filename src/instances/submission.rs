@@ -7,40 +7,75 @@ use crate::store::uid;
 use crate::store::{canonical, get, hash, put, revision, root};
 use crate::{artifacts, permission};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 
-pub(super) struct SubmitRequest<'a> {
+pub(crate) struct SubmitRequest<'a> {
     pub args: &'a Value,
     pub graph: Option<&'a super::GraphRunContext<'a>>,
 }
 
-#[cfg(test)]
-impl<'a> From<&'a Value> for SubmitRequest<'a> {
-    fn from(args: &'a Value) -> Self {
-        Self { args, graph: None }
-    }
-}
-
-pub(super) fn submit(
+pub(super) fn submit_direct(
     db: &mut Connection,
     task: &str,
     t: &Value,
     i: &mut Value,
-    request: SubmitRequest<'_>,
+    args: &Value,
     manifest: &Value,
     launch: impl FnOnce(&str, &File) -> std::io::Result<std::process::Child>,
 ) -> Result<Value> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let reservation = reserve(
+        &tx,
+        task,
+        t,
+        i,
+        SubmitRequest { args, graph: None },
+        manifest,
+    )?;
+    tx.commit()?;
+    match reservation {
+        Reservation::Pending(pending) => Ok(pending),
+        Reservation::Start(intent) => {
+            let outcome = launch(&intent.id, &intent.lease);
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let run = intent.settle(&tx, outcome)?;
+            tx.commit()?;
+            *i = get(db, "instance", string(i, "id")?)?;
+            Ok(run["id"].clone())
+        }
+    }
+}
+
+pub(crate) enum Reservation {
+    Pending(Value),
+    Start(LaunchIntent),
+}
+
+pub(crate) struct LaunchIntent {
+    id: String,
+    lease: File,
+    tickets: Vec<(String, Value)>,
+    decisions: Vec<(String, Value)>,
+}
+
+pub(crate) fn reserve(
+    tx: &Transaction,
+    task: &str,
+    t: &Value,
+    i: &Value,
+    request: SubmitRequest<'_>,
+    manifest: &Value,
+) -> Result<Reservation> {
     let SubmitRequest { args, graph } = request;
     let graph_attempt = graph.map(|g| g.attempt);
     let graph_bindings = graph.map(|g| g.bindings).unwrap_or(&Value::Null);
     let graph_sources = graph.map(|g| g.sources).unwrap_or(&Value::Null);
     let review_grant = graph.and_then(|g| g.review_grant);
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let spool = string(i, "spool")?;
     if graph.is_some() {
-        permission::current(&tx, task)?;
+        permission::current(tx, task)?;
     }
     ensure!(instance::ready(i), "Instance is not ready");
     let editable = t["editable"]
@@ -75,7 +110,7 @@ pub(super) fn submit(
     let mut provenance_inputs = json!({});
     let mut input_stamp = Value::Null;
     if !bindings.is_empty() || graph.is_some() {
-        input_stamp = permission::stamp(&tx, task)?;
+        input_stamp = permission::stamp(tx, task)?;
     }
     if let Some(context) = graph {
         ensure!(
@@ -103,21 +138,21 @@ pub(super) fn submit(
         } else if let Some(rev) = t["inputs"].get(source) {
             (rev.clone(), Some(json!(["input", source, spool])))
         } else if source.starts_with("handoff-") {
-            let ticket = get(&tx, "handoff", source)?;
+            let ticket = get(tx, "handoff", source)?;
             ensure!(
                 ticket["task"] == task
                     && ticket["recipient"] == spool
                     && ticket["used"].is_null()
                     && ticket["stamp"] == input_stamp
-                    && !tickets.iter().any(|(key, _)| *key == source),
+                    && !tickets.iter().any(|(key, _)| key == source),
                 "Invalid or revoked handoff"
             );
             let rev = ticket["revision"].clone();
             producer = ticket["source"].clone();
-            tickets.push((source, ticket));
+            tickets.push((source.to_owned(), ticket));
             (rev, None)
         } else if source.starts_with("artifact-") {
-            let item = bridge_artifact(&tx, task, t, source)?;
+            let item = bridge_artifact(tx, task, t, source)?;
             if graph.is_some() {
                 committed_bindings[source] = super::artifact_binding(source, &item);
             }
@@ -127,13 +162,13 @@ pub(super) fn submit(
                 Some(json!(["bridge_input", origin, spool])),
             )
         } else {
-            let up = get(&tx, "run", source)?;
+            let up = get(tx, "run", source)?;
             producer = json!(source);
             if up["task"] != task {
                 ensure!(
                     t["workspace"].is_string()
                         && up["outputs"].as_array().is_some_and(|a| !a.is_empty())
-                        && get(&tx, "task", string(&up, "task")?)?["workspace"] == t["workspace"],
+                        && get(tx, "task", string(&up, "task")?)?["workspace"] == t["workspace"],
                     "Delivery outside workspace"
                 );
             }
@@ -168,7 +203,7 @@ pub(super) fn submit(
                 None => args["request_id"].as_str(),
             };
             if let Some(id) = request {
-                decisions.push((id, get(&tx, "request", id)?));
+                decisions.push((id.to_owned(), get(tx, "request", id)?));
             }
             let selected = graph_bindings
                 .get(source)
@@ -185,7 +220,7 @@ pub(super) fn submit(
                     .map(|block| json!(["block_input", block, spool]))
                     .collect();
                 let parent = review_grant
-                    .map(|id| crate::workspace::follow_up::active_grant(&tx, task, &json!(id)))
+                    .map(|id| crate::workspace::follow_up::active_grant(tx, task, &json!(id)))
                     .transpose()?;
                 let approval = parent.as_ref().and_then(|p| p["review_approval"].as_str());
                 let scope = json!([blocks, spool, rev]);
@@ -193,11 +228,11 @@ pub(super) fn submit(
                 match approval {
                     Some(prior)
                         if !crate::workspace::follow_up::approval_available(
-                            &tx, prior, attempt,
+                            tx, prior, attempt,
                         )? =>
                     {
                         let pending = permission::disclosure_gate(
-                            &tx,
+                            tx,
                             task,
                             "block_input",
                             scope,
@@ -216,7 +251,7 @@ pub(super) fn submit(
                         pending
                     }
                     _ => permission::review_gate(
-                        &tx,
+                        tx,
                         task,
                         "block_input",
                         scope,
@@ -232,25 +267,25 @@ pub(super) fn submit(
             {
                 let input = json!({"source":source,"revision":rev});
                 let binding = graph_bindings.get(source).unwrap_or(&input);
-                let route = crate::intent::graph_route(&tx, operation, reference, spool, binding)?;
-                permission::graph_gate(&tx, task, operation, scope, details, request, flow, route)?
+                let route = crate::intent::graph_route(tx, operation, reference, spool, binding)?;
+                permission::graph_gate(tx, task, operation, scope, details, request, flow, route)?
             } else {
-                permission::gate(&tx, task, operation, scope, details, request, Some(flow))?
+                permission::gate(tx, task, operation, scope, details, request, Some(flow))?
             };
             if let Some(mut pending) = pending {
                 let id = string(&pending, "request_id")?.to_owned();
-                let mut row = get(&tx, "request", &id)?;
+                let mut row = get(tx, "request", &id)?;
                 if let Some(attempt) = graph_attempt {
                     row["graph_attempt"] = json!(attempt);
                     row["graph_port"] = json!(port);
                 }
                 tx.execute_batch("ROLLBACK TO input_decisions")?;
-                put(&tx, "request", &id, &row)?;
+                put(tx, "request", &id, &row)?;
                 if let Some(port) = port {
                     pending["port"] = json!(port);
                 }
-                tx.commit()?;
-                return Ok(pending);
+                tx.execute_batch("RELEASE input_decisions")?;
+                return Ok(Reservation::Pending(pending));
             }
         }
         provenance_inputs[port.unwrap_or("input")] =
@@ -258,7 +293,7 @@ pub(super) fn submit(
         if let Some(blocks) = graph_bindings.get(source).and_then(|b| b.get("blocks")) {
             provenance_inputs[port.unwrap_or("input")]["blocks"] = blocks.clone();
         }
-        let input = get(&tx, "revision", rev.as_str().context("Invalid revision")?)?;
+        let input = get(tx, "revision", rev.as_str().context("Invalid revision")?)?;
         for (name, entry) in input.as_object().context("Invalid files")? {
             artifacts::safe(name)?;
             let key = if let Some(port) = port {
@@ -269,7 +304,8 @@ pub(super) fn submit(
             files[key] = entry.clone();
         }
     }
-    let inp = revision(&tx, &files)?;
+    tx.execute_batch("RELEASE input_decisions")?;
+    let inp = revision(tx, &files)?;
     let id = graph_attempt.map(str::to_owned).unwrap_or_else(uid);
     let dir = root()?.join("runs").join(&id);
     fs::create_dir_all(&dir)?;
@@ -280,8 +316,8 @@ pub(super) fn submit(
         .open(dir.join("lease"))?;
     lease.lock()?;
     let mut r = json!({"inputs":named,"id":id,"instance":i["id"],"task":task,"spool":spool,"work":t["work"][spool],"argv":argv,"input":inp,"source":args["input"],"outputs":outputs,"editable":editable,"status":RunStatus::Running,"input_stamp":input_stamp});
-    if input_stamp.is_null() && permission::current(&tx, task).is_ok() {
-        let stamp = permission::stamp(&tx, task)?;
+    if input_stamp.is_null() && permission::current(tx, task).is_ok() {
+        let stamp = permission::stamp(tx, task)?;
         r["creation_authority"] = json!(hash(canonical(&stamp).as_bytes()));
     }
     if crate::manifest::operations::fixed(manifest) {
@@ -292,7 +328,7 @@ pub(super) fn submit(
     for (key, record) in &tickets {
         let mut used = record.clone();
         used["used"] = json!(id);
-        put(&tx, "handoff", key, &used)?;
+        put(tx, "handoff", key, &used)?;
     }
     if graph.is_some() {
         if let Some(parent) = review_grant {
@@ -303,12 +339,12 @@ pub(super) fn submit(
         }
         r["graph_bindings"] = committed_bindings;
         let digest = spool.rsplit_once('@').context("Invalid admitted image")?.1;
-        let image = get(&tx, "admission", digest)?;
+        let image = get(tx, "admission", digest)?;
         r["image_code"] = image["code_revision"].clone();
         r["code_omissions"] = image["code_omissions"].clone();
     }
     crate::provenance::flow::record(
-        &tx,
+        tx,
         task,
         crate::provenance::flow::Phase::Authorized,
         &id,
@@ -316,35 +352,54 @@ pub(super) fn submit(
         &provenance_inputs,
     )?;
     r["bound_inputs"] = provenance_inputs;
-    capacity::enqueue(&tx, &id)?;
+    capacity::enqueue(tx, &id)?;
     r["capacity_managed"] = json!(true);
-    instance::assign(i, &id);
-    save(&tx, "run", &r)?;
-    save(&tx, "instance", i)?;
-    tx.commit()?;
-    match launch(&id, &lease) {
-        Ok(child) => {
-            // The caller holds the task lock until the spawned worker has an owner.
-            r["worker_pid"] = json!(child.id());
-            reap(child);
-            save(db, "run", &r)?;
-        }
-        Err(e) => {
-            let tx = db.transaction()?;
-            capacity::release(&tx, &id)?;
-            for (key, record) in tickets {
-                put(&tx, "handoff", key, &record)?;
-            }
-            for (key, record) in decisions {
-                put(&tx, "request", key, &record)?;
-            }
-            run::set_status(&mut r, RunStatus::Failed);
-            r["error"] = json!(format!("Worker launch failed: {e}"));
-            instance::clear_active(i);
-            save(&tx, "run", &r)?;
-            save(&tx, "instance", i)?;
-            tx.commit()?;
-        }
+    let mut i = i.clone();
+    instance::assign(&mut i, &id);
+    save(tx, "run", &r)?;
+    save(tx, "instance", &i)?;
+    Ok(Reservation::Start(LaunchIntent {
+        id,
+        lease,
+        tickets,
+        decisions,
+    }))
+}
+
+impl LaunchIntent {
+    pub(crate) fn launch(&self) -> std::io::Result<std::process::Child> {
+        super::spawn_worker(&self.id, &self.lease)
     }
-    Ok(json!(id))
+
+    // The worker must acquire the caller's task lock and verify its PID before
+    // executing. A failed spawn is known unsent and can return its consents.
+    pub(crate) fn settle(
+        self,
+        tx: &Transaction,
+        outcome: std::io::Result<std::process::Child>,
+    ) -> Result<Value> {
+        let mut r = get(tx, "run", &self.id)?;
+        match outcome {
+            Ok(child) => {
+                r["worker_pid"] = json!(child.id());
+                reap(child);
+            }
+            Err(e) => {
+                capacity::release(tx, &self.id)?;
+                for (key, record) in self.tickets {
+                    put(tx, "handoff", &key, &record)?;
+                }
+                for (key, record) in self.decisions {
+                    put(tx, "request", &key, &record)?;
+                }
+                run::set_status(&mut r, RunStatus::Failed);
+                r["error"] = json!(format!("Worker launch failed: {e}"));
+                let mut i = get(tx, "instance", string(&r, "instance")?)?;
+                instance::clear_active(&mut i);
+                save(tx, "instance", &i)?;
+            }
+        }
+        save(tx, "run", &r)?;
+        Ok(r)
+    }
 }

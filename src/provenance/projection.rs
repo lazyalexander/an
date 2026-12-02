@@ -3,18 +3,17 @@ use super::BlockRef;
 use crate::store::{put, revision};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub(crate) fn project(
-    db: &mut Connection,
+    tx: &Transaction,
     task: &str,
     attempt: &str,
     bindings: &Value,
     selection: &Value,
 ) -> Result<Value> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ports: BTreeMap<String, Vec<BlockRef>> = serde_json::from_value(selection.clone())?;
     let mut projected = json!({});
     for (port, blocks) in ports {
@@ -34,14 +33,13 @@ pub(crate) fn project(
             files[format!("{}.txt", index + 1)] = json!(STANDARD.encode(text));
         }
         ensure!(!blocks.is_empty(), "Empty review selection");
-        projected[port] = json!({"revision":revision(&tx,&files)?,"blocks":blocks});
+        projected[port] = json!({"revision":revision(tx,&files)?,"blocks":blocks});
     }
     put(
-        &tx,
+        tx,
         "review_input",
         attempt,
         &json!({"task":task,"bindings":projected}),
     )?;
-    tx.commit()?;
     Ok(projected)
 }

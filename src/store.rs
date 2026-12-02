@@ -34,6 +34,10 @@ pub fn connect() -> Result<Connection> {
         WHERE kind='request' AND json_extract(body,'$.graph_attempt') IS NULL
           AND json_extract(body,'$.operation') IN ('preview','publish')
           AND json_array_length(body,'$.scope')=3 AND json_array_length(body,'$.details')=2;
+        CREATE INDEX IF NOT EXISTS legacy_model_request_by_attempt
+        ON objects(json_extract(body,'$.task'), json_extract(body,'$.details[0]'))
+        WHERE kind='request' AND json_extract(body,'$.graph_attempt') IS NULL
+          AND json_extract(body,'$.operation')='model';
         CREATE INDEX IF NOT EXISTS pending_request_by_task_turn
         ON objects(json_extract(body,'$.task'), json_extract(body,'$.turn'))
         WHERE kind='request' AND json_extract(body,'$.state')='pending'",
@@ -165,6 +169,44 @@ pub fn deliveries(db: &Connection, task: &str, after: i64) -> Result<Value> {
         }
     }
     Ok(json!({"items":items,"next":next}))
+}
+
+/// Kill only the test subprocess, immediately before or after the selected
+/// SQLite commit. Never unwind through SQLite or log statement parameters.
+#[cfg(test)]
+pub(crate) fn crash_at_commit(db: &Connection, cut: &str) {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::cell::Cell;
+    thread_local! { static REMAINING: Cell<usize> = const { Cell::new(0) }; }
+    let (mask, n) = if let Some(n) = cut.strip_prefix("before") {
+        (TraceEventCodes::SQLITE_TRACE_STMT, n)
+    } else {
+        (
+            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            cut.strip_prefix("after").unwrap(),
+        )
+    };
+    REMAINING.set(n.parse().unwrap());
+    db.trace_v2(
+        mask,
+        Some(|event| {
+            let stmt = match event {
+                TraceEvent::Stmt(stmt, _) | TraceEvent::Profile(stmt, _) => stmt,
+                _ => return,
+            };
+            if stmt
+                .sql()
+                .trim_end_matches(';')
+                .eq_ignore_ascii_case("COMMIT")
+            {
+                let remaining = REMAINING.get() - 1;
+                if remaining == 0 {
+                    std::process::exit(86);
+                }
+                REMAINING.set(remaining);
+            }
+        }),
+    );
 }
 
 #[cfg(test)]

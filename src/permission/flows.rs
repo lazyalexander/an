@@ -69,7 +69,7 @@ pub fn disclosure_gate(
 
 #[allow(clippy::too_many_arguments)]
 pub fn graph_gate(
-    db: &Connection,
+    db: &rusqlite::Transaction,
     task: &str,
     op: &str,
     scope: Value,

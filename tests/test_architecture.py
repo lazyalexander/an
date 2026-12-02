@@ -200,12 +200,11 @@ class ArchitectureTests(unittest.TestCase):
         self.check_rust('fn safe(activity: &Value) { ensure!(activity.is_null(), "expected null");'
                         ' result.context("literal {activity}"); }', self.spec, "src/unlisted.rs")
 
-    def test_registered_model_owners_write_through_their_parameter(self):
-        for helper, args in (('release_unsent', 'id, reason'), ('reconcile_sends', 'task')):
-            body = f'{{ model::{helper}(db, {args})?; }}'
-            with self.subTest(helper=helper), self.assertRaisesRegex(a.ContractError, "forward: standalone"):
-                self.check_rust('fn forward(db: &Connection)' + body, self.spec, "src/unlisted.rs")
-            self.check_rust('fn forward(db: &Transaction)' + body, self.spec, "src/unlisted.rs")
+    def test_model_withdrawal_requires_a_borrowed_transaction(self):
+        body = '{ model::release_unsent(db, id, reason)?; }'
+        with self.assertRaisesRegex(a.ContractError, "forward: standalone"):
+            self.check_rust('fn forward(db: &Connection)' + body, self.spec, "src/unlisted.rs")
+        self.check_rust('fn forward(db: &Transaction)' + body, self.spec, "src/unlisted.rs")
 
         # An owner that writes only inside its own transaction does not make
         # the caller a writer through the supplied handle.
@@ -265,22 +264,19 @@ class ArchitectureTests(unittest.TestCase):
             registered["graph_transition"]["borrowers"].append("src/unlisted.rs::forward")
             self.check_rust('fn forward(db: &Connection)' + body, registered, "src/unlisted.rs")
 
-    def test_second_pending_autocommit_on_another_connection(self):
+    def test_retired_scheduler_exceptions_reject_standalone_writes(self):
+        self.assertEqual(self.spec["graph_transition"]["pending_removal"], [])
+        retired = {"src/graph/model.rs::schedule", "src/graph/scheduler.rs::step",
+                   "src/graph/scheduler/presentation.rs::schedule", "src/graph/scheduler/run.rs::project_run_outputs",
+                   "src/graph/scheduler/run.rs::schedule", "src/instances/submission.rs::submit"}
+        for role in ("sources", "borrowers"):
+            self.assertTrue(retired.isdisjoint(self.spec["graph_transition"][role]))
         path = "src/graph/scheduler/run.rs"
-        _, signature, body = next(fn for fn in self.inventory[path] if fn[0] == "schedule")
-        setup, _, tail = body.rpartition("Ok(())")
-
-        def inject(extra):
-            code = 'fn schedule' + signature + '{' + setup + extra + ' Ok(())' + tail + '}'
-            self.check_rust(code, self.spec, path)
-
-        for extra in ('let other = connect()?; put(&other, "graph", task, graph)?;',
-                      'let other = connect()?; control::finish(&other, task, record, graph)?;',
-                      """let other = connect()?; other.execute("DELETE FROM objects WHERE kind='graph'", [])?;""",
-                      'let other = db.transaction()?; { let other = connect()?; put(&other, "graph", task, graph)?; }'):
-            with self.subTest(extra=extra), self.assertRaisesRegex(a.ContractError, "writes/commits may only shrink"):
-                inject(extra)
-        inject('let other = db.transaction()?; put(&other, "graph", task, graph)?;')
+        for extra in ('put(db, "graph", task, graph)?;',
+                      'control::finish(db, task, record, graph)?;',
+                      """db.execute("DELETE FROM objects WHERE kind='graph'", [])?;"""):
+            with self.subTest(extra=extra), self.assertRaisesRegex(a.ContractError, "standalone graph transition"):
+                self.check_rust('fn schedule(db: &mut Connection) {' + extra + '}', self.spec, path)
 
     def test_fixed_array_signature_after_bodyless_declaration(self):
         code = ('trait Reader { fn declaration(key: &[u8; 32]); }'

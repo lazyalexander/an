@@ -14,7 +14,7 @@ Claude 建议先给证据加私有的 `Stamped<T>`，仅在校验读者后揭示
 
 ### 2. 一次状态转换有多个事务提交者
 
-面板权限请求先提交，节点状态和事件随后才提交；交付也可先于图检查点落库，接收新指令前必须补记交付以保持游标顺序。模型待批分支同样先把请求 ID 放进内存状态再提交，重启时该分支先于通用请求恢复返回。这里有重复建单的窗口，尚待故障注入验证。见 `src/graph/scheduler/presentation.rs:54`、`src/graph/scheduler/presentation.rs:105`、`src/graph/scheduler.rs:239`、`src/graph/instructions.rs:43`、`src/graph/model.rs:148`、`src/graph/scheduler.rs:311`。
+面板权限请求先提交，节点状态和事件随后才提交；交付也可先于图检查点落库，接收新指令前必须补记交付以保持游标顺序。模型待批分支同样先把请求 ID 放进内存状态再提交，重启时该分支先于通用请求恢复返回。第 3 步的子进程故障注入已确认此处会重复建单，结果见下文。见 `src/graph/scheduler/presentation.rs:54`、`src/graph/scheduler/presentation.rs:105`、`src/graph/scheduler.rs:239`、`src/graph/instructions.rs:43`、`src/graph/model.rs:148`、`src/graph/scheduler.rs:311`。
 
 两份分析都主张合并库内写入。沿用任务锁，由私有转换入口持有事务，子操作借用事务；一起写请求或授权消费、端口、activity、事件和历史点。保留多端口 savepoint，回滚时丢弃内存改动；同一 attempt 下按操作、端口、权限和确切内容区分请求。图提交与幂等回执已有可复用的范例。见 `src/graph.rs:203`。
 
@@ -57,10 +57,27 @@ Claude 倾向一次性补齐旧标记；Codex 建议读旧格式时仅凭不可�
 |---|---|---|---|
 | 1. 先在 `architecture.toml` 和 `tests/architecture.rs` 登记证据投影、图转换提交两条边界，同步 Python 严格 schema 与检查器。只为已有调用点登记例外，逐步删减。**已完成。** 按函数登记投影允许项 44 个、待移除 3 个，另按表达式限定 19 个内部、已投影或可直接返回的输出。转换提交允许项 29 个（含 11 个测试或基准建库函数）、待移除 6 个，另登记 35 个借用连接写入或转调写入助手的函数。 | 常规 CI 接受当前树；在未授权位置直接读出或序列化私有证据、单独提交图转换的负例分别被拒。文本检查用于对常见写法发出告警。第 2 步用封闭的响应类型约束可返回的数据，第 3 步用借用事务的 API 约束写入与提交的归属。 | 建立防线，此步不关闭行为缺陷。 | 1–2 天 |
 | 2. **已完成。** `src/graph/projection` 在同一快照内构造 state、事件、view、wait、会话及计划历史页、请求、模型账本、来源目录、历史节点和消息、提交、计划回执。新建排队 attempt 单独记录 ID 的归属；旧库缺归属时只显示状态。已发布来源只列可申请类型，preview/log 继续按当前权限审批。证据投影允许项由 44 减至 37，待移除项由 3 减至 0。 | `closed_state_matches_previous_wire_for_owned_records` 核对旧响应及未知字段。`dual_registry_projection_is_identical_after_each_authority_rotation` 比较 turn、流策略、主机策略分别轮换后的实际读接口和历史位置。`test_dual_registry_wake_payload` 比较适配器 stdin 中的任务数据。 | 停止事件的 run ID、同任务来源类型、旧消息回执三项。 | 4–6 天 |
-| 3. 将模型待批、面板及交付的库内写入收进同一转换；补文档写入节点失败或取消时的状态传播，再拆运行预留与启动。 | 先对现状注入崩溃以检验重复请求候选；迁移后满足事务不变量。写入失败或取消后再推进并刷新，面板退出 `saving`，重启得到相同终态。 | 文档保存失败后一直显示 `saving`。 | 5–9 天，可按路径拆分 |
+| 3. **已实施。** 模型待批和预留、面板、交付、运行预留与输出端口均由调度器转换提交。外部启动和发送在意图提交后执行，另行结算。 | 已验证迁移前的重复模型请求、迁移后的原子性、撤权交错、交付游标顺序及未知发送恢复。写入失败或取消后，刷新和重启均显示对应终态。Apple Container 系统组与真实 agent trials 待运行。 | 文档保存失败后一直显示 `saving`，已关闭。 | 5–9 天 |
 | 4. 拆出 Ack；归并旧面板读取与回答的归属校验；在发布新 wire 字段前完成能力协商。 | 旧库中有可信提交凭据的 pending 面板可 list、answer 且只结算一次；不能证明的面板给出重新确认路径。新 client 连到缺 wake 权限能力的旧进程时即提示重启；兼容默认值可重连。 | 旧待确认面板、旧 detached controller 两项。 | 3–5 天 |
 | 5. 统一 Rust 事件判定、Studio 快照和 host 会话范围，切换 runner。 | 随机切页或暂停后恢复，待处理事项相同；在途撤权后旧 MCP 调用及 wait 失效，旧线程与迟到结果均不进入新会话。 | 已解决的在途撤权项作为回归，不重复计入待办。 | 4–6 天 |
 | 6. 测量节点定义的可见性扫描，再决定是否为定义版本及生产者建索引。扫描入口见 `src/graph/projection/visibility.rs` 的 `visible_definitions`。 | 固定节点数和查询页，在千条、万条提交或展开事件下记录查询耗时、扫描量及冷热结果；与第 1 步基线版本比较。若超出约定预算，索引须通过与旧扫描逐位置等价的权限测试，再复测。 | 节点可见性长历史性能未测。 | 基准 1–2 天，索引另估 |
+
+### 第 3 步的崩溃与恢复记录
+
+在改动调度器前，`scheduler_commit_boundaries_survive_restart` 用同一临时库分别在两次 SQLite 提交的前后终止子进程。第一次提交后，模型分支重启会留下两张同权限、同 attempt、同内容的 pending 单，图只链接其中一张。面板分支重启能找回原单。交付和 `graph_ready` 已持久化时，完成事件和历史点仍可缺失；旧指令入口会先补记一次完成，再接收指令。
+
+迁移后，这三条路径各有一次提交。原测试分别在该提交前后退出，重新打开注册库核对业务记录、节点、事件与 `pv_point`。旧库继续识别已发布交付和旧面板请求。模型按任务、权限版本、attempt、操作范围及内容匹配旧请求，合并链接时退役多余的待批单。
+
+- 任务锁内的 `scheduler::transition::transition_event` 持有 IMMEDIATE 事务，在暂存的 activity 上执行借用操作，提交成功后才替换内存图。多端口 savepoint 保留先前端口的批准，待最后一项满足后整体消费。运行队列票据、实例占用、运行记录和 running 检查点一起提交；worker 在事务外启动，取得任务锁并核验已结算的 PID 后才能执行。
+- `policy_rotation_cannot_split_a_presentation_transition` 用两个 SQLite 连接交错撤权与面板提交。`run_reservation_and_checkpoint_commit_before_worker_launch` 检查运行预留两侧。`model_send_crashes_preserve_unknown_without_resending` 在发送意图和结果结算的前后终止 worker，假服务记录实际收到的调用数。发送意图已提交、结果未落库时，重启保留 `unknown`；多次推进仍不重发。`tests/model_node_smoke.py` 另通过回环 HTTP 服务验证断开响应与显式重试。
+- `document_writer_terminal_state_survives_refresh_and_restart` 经 CLI 推进图、刷新 view、再启动进程读取状态。写入节点的 `failed`、`cancelled` 和 `superseded` 分别传播到文档，历史各记一次。
+- 转换待移除项从 6 减至 0，旧签名借用者从 35 减至 29。以第 2 步结束时的实际清单计算，生产 owner 从 18 减至 17；测试和基准建库 owner 从 12 增至 16。
+
+#### 第 3 步已知遗留（延期，不阻塞）
+
+- 写入节点失败后仅重试写入节点，面板不回到 `saving`，写入节点一直排队。应保留终态直到重试，再恢复为 `saving` 并沿用原回答（`src/graph/scheduler.rs:130`）。
+- 旧库同一效果有两张请求时，已关联的 `pending` 优先于未关联的 `once` 或 `turn` 批准。应保持拒绝优先，再优先已批准的请求，并撤销多余的 `pending`（`src/graph/model.rs:132`）。
+- 容器启动失败时先标记失败，未复制已提交运行的证据，之后无法查询该运行的输入与代码版本（`src/graph/scheduler/run.rs:188`）。
 
 ### 第 2 步的 Python 系统回归
 
@@ -93,8 +110,8 @@ Claude 倾向一次性补齐旧标记；Codex 建议读旧格式时仅凭不可�
 - `src/mcp.rs::text` 未识别为响应出口（`tests/graph_boundaries.py:92`）。
 - `anyhow::Result<String>` 等带路径的返回类型不触发返回检查（同文件 `:107`）。
 - `Value::to_string` 后经局部变量返回会丢失来源（同文件 `:180`）。
-- 借用事务上的单条 `execute("COMMIT")` 不计为提交（同文件 `:326`）。
-- `prepare` + `Statement::execute` 的写入未追踪（同文件 `:234`）。
+- 第 3 步已覆盖调度器转换中的原始 SQL 提交。借用的 `&Transaction` 无法调用按值消费的 `commit(self)`；SQLite authorizer 在借用期间拒绝事务控制语句，包括通过 `execute` 或 `prepare` 发出的 COMMIT、END 和 ROLLBACK。
+- 第 3 步已覆盖调度器转换中通过借用事务 prepare/execute 的写入。该写入随 owner 一起提交或回滚，见 `borrowed_sql_cannot_end_transition_or_leak_prepared_writes`。文本检查器仍不能枚举所有 SQL 写法，其他连接不在此运行时约束内。
 - 内联模块中不带路径的同级调用未解析（同文件 `:301`）。
 - SQL 写入的 `kind` 未绑定到实际占位参数（同文件 `:239`）。
 

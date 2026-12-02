@@ -1,6 +1,6 @@
 use super::runs;
 use super::{lifecycle::save_observation, worker::reap};
-use super::{request_task_unload, submit};
+use super::{request_task_unload, submit_direct};
 use super::{save, string};
 use crate::engine::capacity;
 use crate::permission;
@@ -231,25 +231,17 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
         "legacy",
         &json!({"task":"t","spool":"dest","status":"unknown"}),
     )?;
-    let blocked = submit(
-        &mut db,
-        "t",
-        &editable,
-        &mut i,
-        (&args).into(),
-        &manifest,
-        fail,
-    )
-    .unwrap_err();
+    let blocked =
+        submit_direct(&mut db, "t", &editable, &mut i, &args, &manifest, fail).unwrap_err();
     assert!(blocked.to_string().contains("legacy run"));
     let mut missing = args.clone();
     missing["inputs"].as_object_mut().unwrap().remove("c");
-    assert!(submit(&mut db, "t", &t, &mut i, (&missing).into(), &manifest, fail).is_err());
+    assert!(submit_direct(&mut db, "t", &t, &mut i, &missing, &manifest, fail).is_err());
     let mut invalid = args.clone();
     invalid["inputs"]["extra"] = json!("second");
-    assert!(submit(&mut db, "t", &t, &mut i, (&invalid).into(), &manifest, fail).is_err());
+    assert!(submit_direct(&mut db, "t", &t, &mut i, &invalid, &manifest, fail).is_err());
     for name in ["b", "c"] {
-        let pending = submit(&mut db, "t", &t, &mut i, (&args).into(), &manifest, fail)?;
+        let pending = submit_direct(&mut db, "t", &t, &mut i, &args, &manifest, fail)?;
         assert_eq!(pending["port"], name);
         let id = string(&pending, "request_id")?;
         let mut request = get(&db, "request", id)?;
@@ -260,7 +252,7 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
         let first = string(&args["input_requests"], "b")?;
         assert_eq!(get(&db, "request", first)?["state"], "once");
     }
-    let failed = submit(&mut db, "t", &t, &mut i, (&args).into(), &manifest, fail)?;
+    let failed = submit_direct(&mut db, "t", &t, &mut i, &args, &manifest, fail)?;
     let run = get(&db, "run", failed.as_str().unwrap())?;
     assert_eq!(run["status"], "failed");
     let mut log_args = json!({"run":failed});
@@ -288,7 +280,7 @@ fn named_inputs_preserve_approvals_and_tickets_until_all_ports_commit() -> Resul
         );
     }
     let launch = |_: &str, _: &File| Command::new("/usr/bin/true").spawn();
-    let accepted = submit(&mut db, "t", &t, &mut i, (&args).into(), &manifest, launch)?;
+    let accepted = submit_direct(&mut db, "t", &t, &mut i, &args, &manifest, launch)?;
     let run = get(&db, "run", accepted.as_str().unwrap())?;
     assert_eq!(
         get(&db, "revision", string(&run, "input")?)?,
@@ -374,22 +366,35 @@ fn run_recovery_preserves_full_mcp_result_binding() -> Result<()> {
         review_grant: None,
     };
     let manifest = json!({"inputs":[{"name":"choice","required":true}]});
-    let mut instance =
+    let instance =
         json!({"id":"worker","task":"t","spool":spool,"status":"running","intent":"load"});
     let mut args = json!({"argv":["consume"],"inputs":{"choice":source},"outputs":[]});
     let mut commit = |args: &Value| {
-        submit(
-            &mut db,
+        let tx = db.transaction()?;
+        let reserved = super::reserve(
+            &tx,
             "t",
             &task,
-            &mut instance,
-            super::submission::SubmitRequest {
+            &instance,
+            super::SubmitRequest {
                 args,
                 graph: Some(&graph),
             },
             &manifest,
-            |_, _| Err(std::io::Error::other("fixture stopped at worker launch")),
-        )
+        )?;
+        tx.commit()?;
+        match reserved {
+            super::Reservation::Pending(result) => Ok(result),
+            super::Reservation::Start(intent) => {
+                let tx = db.transaction()?;
+                let run = intent.settle(
+                    &tx,
+                    Err(std::io::Error::other("fixture stopped at worker launch")),
+                )?;
+                tx.commit()?;
+                Ok::<_, anyhow::Error>(run["id"].clone())
+            }
+        }
     };
     let pending = commit(&args)?;
     let approval = string(&pending, "request_id")?;
@@ -459,12 +464,12 @@ fn repeated_stop_includes_direct_runs_and_leaves_other_tasks_alone() -> Result<(
     put(&db, "turn", "t", &json!("owner"))?;
     let mut instance = json!({"id":"i","name":"an-i","task":"t","spool":"demo","status":"running","intent":"load"});
     let args = json!({"argv":["run"]});
-    let direct = submit(
+    let direct = submit_direct(
         &mut db,
         "t",
         &task,
         &mut instance,
-        (&args).into(),
+        &args,
         &json!({}),
         |_, _| Command::new("/usr/bin/true").spawn(),
     )?;

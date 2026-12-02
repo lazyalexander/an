@@ -16,11 +16,12 @@ pub(crate) mod records;
 mod runs;
 pub(crate) use runs::retire_unadmitted;
 mod submission;
+pub(crate) use submission::{reserve, LaunchIntent, Reservation, SubmitRequest};
 mod worker;
 
 pub(crate) use lifecycle::{finish_unloads, request_task_unload};
 use lifecycle::{load, reconcile};
-use submission::submit;
+use submission::submit_direct;
 use worker::spawn_worker;
 pub use worker::worker;
 
@@ -117,7 +118,6 @@ pub(crate) struct GraphRunContext<'a> {
 struct Invocation<'a> {
     parallel: bool,
     driver: Option<&'a str>,
-    graph: Option<&'a GraphRunContext<'a>>,
 }
 
 pub(crate) fn graph_load_locked(
@@ -136,27 +136,6 @@ pub(crate) fn graph_load_locked(
         Invocation {
             parallel: true,
             driver,
-            graph: None,
-        },
-    )
-}
-
-pub(crate) fn graph_run_locked(
-    db: &mut Connection,
-    task: &str,
-    args: &Value,
-    context: &GraphRunContext<'_>,
-    lock: &File,
-) -> Result<Value> {
-    dispatch_context(
-        db,
-        task,
-        "run",
-        args,
-        lock,
-        Invocation {
-            graph: Some(context),
-            ..Invocation::default()
         },
     )
 }
@@ -179,12 +158,8 @@ fn dispatch_context(
     lock: &File,
     context: Invocation<'_>,
 ) -> Result<Value> {
-    let graph_attempt = context.graph.map(|g| g.attempt);
     let t = get(db, "task", task)?;
-    if t["plan_review_required"] == true
-        && graph_attempt.is_none()
-        && matches!(op, "run" | "publish" | "handoff")
-    {
+    if t["plan_review_required"] == true && matches!(op, "run" | "publish" | "handoff") {
         bail!("{}", crate::graph::plan::REQUIRED);
     }
     if t["closed"] == true {
@@ -244,7 +219,44 @@ fn dispatch_context(
             })
             .context("Load the spool first")?
     };
-    if op == "run" && i["dedicated"] == true {
+    if op == "unload" && instance::status(&i) != Some(InstanceStatus::Unloaded) {
+        instance::set_intent(&mut i, InstanceIntent::Unload);
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(id) = i["active"].as_str() {
+            let mut r = owned(&tx, task, id)?;
+            run::set_status(&mut r, RunStatus::CancelPending);
+            save(&tx, "run", &r)?;
+        }
+        save(&tx, "instance", &i)?;
+        tx.commit()?;
+    }
+    if op == "unload" {
+        reconcile(db, &mut i, lock)?;
+        return Ok(i);
+    }
+    let admission = prepare_run(db, task, &mut i, None, lock)?;
+    submit_direct(
+        db,
+        task,
+        &t,
+        &mut i,
+        args,
+        &admission["manifest"],
+        spawn_worker,
+    )
+}
+
+// Resolve the external instance state and image before opening the reservation
+// transaction. Both direct and graph runs use the same ownership checks.
+pub(crate) fn prepare_run(
+    db: &mut Connection,
+    task: &str,
+    i: &mut Value,
+    graph_attempt: Option<&str>,
+    lock: &File,
+) -> Result<Value> {
+    ensure!(i["task"] == task, "Instance outside requested task");
+    if i["dedicated"] == true {
         if i["owner"].is_null() && graph_attempt.is_some() {
             // Upgrade previously reserved instances only from durable graph ownership.
             let graph = get(db, "graph", task)?;
@@ -261,49 +273,24 @@ fn dispatch_context(
                 "Missing driver reservation"
             );
             i["owner"] = json!(graph_attempt);
-            save(db, "instance", &i)?;
+            save(db, "instance", i)?;
         }
         ensure!(
             i["owner"].is_string() && i["owner"] == json!(graph_attempt),
             "Instance reserved for driver"
         );
     }
-    if op == "unload" && instance::status(&i) != Some(InstanceStatus::Unloaded) {
-        instance::set_intent(&mut i, InstanceIntent::Unload);
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(id) = i["active"].as_str() {
-            let mut r = owned(&tx, task, id)?;
-            run::set_status(&mut r, RunStatus::CancelPending);
-            save(&tx, "run", &r)?;
-        }
-        save(&tx, "instance", &i)?;
-        tx.commit()?;
-    }
-    reconcile(db, &mut i, lock)?;
-    if op == "unload" {
-        return Ok(i);
-    }
+    reconcile(db, i, lock)?;
     ensure!(
         i["disk_mib"].is_number(),
         "Unload and reload this instance to apply its disk budget"
     );
-    let admission = runtime::require(db, string(&i, "spool")?)?;
+    let admission = runtime::require(db, string(i, "spool")?)?;
     ensure!(
         i["platform"] == admission["platform"],
         "Reload instance on admitted platform"
     );
-    submit(
-        db,
-        task,
-        &t,
-        &mut i,
-        submission::SubmitRequest {
-            args,
-            graph: context.graph,
-        },
-        &admission["manifest"],
-        spawn_worker,
-    )
+    Ok(admission)
 }
 
 #[cfg(test)]
