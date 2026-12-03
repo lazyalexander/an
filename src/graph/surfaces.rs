@@ -54,6 +54,122 @@ pub(super) fn package(
     Ok(json!({"html":html,"assets":manifest["files"],"files":data}))
 }
 
+pub(super) fn pending_reconfirmation(graph: &Value) -> Vec<String> {
+    graph["activity"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, state)| {
+            state["status"] == "waiting" && super::projection::requires_panel_proof(graph, id)
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn retire_dependents(graph: &mut Value, panel: &str) -> Result<BTreeSet<String>> {
+    let mut retired = BTreeSet::from([panel.to_owned()]);
+    loop {
+        let mut changed = false;
+        for (id, node) in graph["nodes"].as_object().context("Missing nodes")? {
+            if retired.contains(id) {
+                continue;
+            }
+            let after = node["after"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str);
+            let inputs = node["inputs"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, source)| source["node"].as_str());
+            let mut save = super::scheduler::save_dependencies(node);
+            let is_retired = |dependency: &str| retired.contains(dependency);
+            let affected = match graph["activity"][id]["status"].as_str() {
+                Some("queued") => after.chain(inputs).chain(save).any(is_retired),
+                Some("saving") => save.any(is_retired),
+                _ => false,
+            };
+            if affected {
+                retired.insert(id.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    retired.remove(panel);
+    for id in &retired {
+        graph["activity"][id]["status"] = json!("superseded");
+    }
+    Ok(retired)
+}
+
+/// Caller holds the task lock and commits this migration before returning any
+/// stale-request error. Keep private links outside the new panel's projection.
+pub(super) fn reconfirm(
+    tx: &rusqlite::Transaction,
+    task: &str,
+    graph: &mut Value,
+    pending: Vec<String>,
+) -> Result<bool> {
+    if pending.is_empty() || permission::controller(tx, task).is_err() {
+        return Ok(false);
+    }
+    let owner = evidence::digest(&permission::stamp(tx, task)?);
+    let visible = visible_definitions(
+        tx,
+        task,
+        graph["events"].as_array().context("Missing events")?,
+        owner.as_str().context("Missing authority")?,
+    )?;
+    let mut changed = false;
+    for id in pending {
+        let old = graph["activity"][&id].clone();
+        if visible.contains_key(&id) && old["authority"] == owner {
+            continue;
+        }
+        let request = field(&old, "id")?;
+        let new_id = format!("reconfirm-{}", crate::store::uid());
+        let panel = json!({"kind":"surface","title":format!("Request a fresh review of {id} under the current authority?"),
+                           "bindings":[],"decision":{"type":"confirm"}});
+        let schema = crate::panels::schema(&panel)?;
+        let mut state = super::attempt::queued(1, &owner);
+        state["authority"] = owner.clone();
+        state["status"] = json!("waiting");
+        state["bindings"] = json!({});
+        let audit = json!({"task":task,"old_node":id,"old_activity":old,"new_node":new_id,
+                           "new_request":state["id"],"controller":permission::controller_identity(tx,task)?});
+        put(
+            tx,
+            "panel_reconfirmation",
+            &canonical(&json!([task, request])),
+            &audit,
+        )?;
+        graph["activity"][&id]["status"] = json!("superseded");
+        graph["nodes"][&new_id] = json!({"id":new_id,"kind":"surface","inputs":{},"outputs":["response"],
+            "title":panel["title"],"package":{"declaration":panel},"response":schema});
+        graph["activity"][&new_id] = state.clone();
+        let retired = retire_dependents(graph, &id)?;
+        super::plan::invalidate_head(tx, task, graph, "graph_changed")?;
+        graph["revision"] = json!(super::revision_number(graph)? + 1);
+        evidence::activity_event(
+            graph,
+            "host",
+            "confirmation_requested",
+            &new_id,
+            json!({"reason":"dependency_on_superseded_panel","retired":retired}),
+        );
+        put(tx, "graph", task, graph)?;
+        evidence::activity_event(graph, "host", "waiting", &new_id, state);
+        put(tx, "graph", task, graph)?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
 pub(super) fn handle(
     tx: rusqlite::Transaction<'_>,
     lock: File,
@@ -65,18 +181,33 @@ pub(super) fn handle(
     let id = field(args, "node")?;
     let node = graph["nodes"].get(id).context("Unknown node")?.clone();
     let mut state = graph["activity"][id].clone();
+    let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
     ensure!(
-        state["id"] == args["request"]
-            && state["authority"]
-                == json!(hash(canonical(&permission::stamp(&tx, task)?).as_bytes()))
-            && node["kind"] == "surface",
+        state["id"] == args["request"] && node["kind"] == "surface",
         "Stale surface"
     );
     if node.get("confirm_delivery").is_some() {
         permission::controller(&tx, task)?;
+    }
+    let requires_proof = super::projection::requires_panel_proof(&graph, id);
+    if requires_proof
+        && state["status"] == "superseded"
+        && find(
+            &tx,
+            "panel_reconfirmation",
+            &canonical(&json!([task, state["id"]])),
+        )?
+        .is_some()
+    {
+        anyhow::bail!(
+            "Confirmation replaced. Read the new request with an decision list --task {task}"
+        );
+    }
+    ensure!(state["authority"] == authority, "Stale surface");
+    if node.get("confirm_delivery").is_some() || requires_proof {
         let events = graph["events"].as_array().context("Missing graph events")?;
         ensure!(
-            visible_definitions(&tx, task, events, field(&state, "authority")?)?.contains(id),
+            visible_definitions(&tx, task, events, field(&state, "authority")?)?.contains_key(id),
             "Submit a new confirmation under the current authority"
         );
     }

@@ -38,7 +38,11 @@ def load(override: Path | None = None) -> dict:
     for key, value in config["graph"].items():
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"setting graph.{key} must be a positive integer")
-    agent = config["agent"]
+    validate_agent(config["agent"])
+    return config
+
+
+def validate_agent(agent):
     if not isinstance(agent["plan_review_required"], bool):
         raise ValueError("setting agent.plan_review_required must be a boolean")
     command = agent["command"]
@@ -51,4 +55,3 @@ def load(override: Path | None = None) -> dict:
             raise ValueError(f"setting agent.{key} must be a positive integer")
     if not isinstance(agent["env"], list) or not all(isinstance(n, str) and n for n in agent["env"]):
         raise ValueError("setting agent.env must be a list of variable names")
-    return config

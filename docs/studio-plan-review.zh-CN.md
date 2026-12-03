@@ -72,8 +72,8 @@
 
 ## 第 2 期已知遗留问题
 
-- 旧版提交中仍待确认的面板，升级后无法通过 `an decision list` 列出或通过 `an decision answer` 回答（`src/graph/projection/visibility.rs` 的 `visible_definitions`）。
-- 已在运行的旧版 detached controller 的 runner 不发送 `authority`，新适配器会在唤醒时报错。应在连接时检测并提示重启（`examples/agents/codex_agent.py:63-66`）。
+- **已解决（加固第 4 步）。** 旧版声明面板有提交归属凭据时可按原请求列出和回答。缺少凭据时 controller 签发独立的新确认请求，旧请求退役并保留审计关联。回归用例 `previous_reviewed_panel_keeps_cursor_review_and_receipts`、`previous_unproven_panel_issues_one_linked_controller_request`。
+- **已解决（加固第 4 步）。** detached controller 在连接时协商协议和 `wake-authority` 能力。缺能力时提示作用于原目标的完整重启命令，显式和省略的默认设置均可重连。回归用例 `test_version_window_and_restart_command`、`test_effective_configuration_reconnect_and_stop`。
 - **已解决（加固第 2 步）。** 停止回执、当前事件与历史事件按每个 run 的任务与生产权限筛选 ID，实际取消覆盖全部目标。回归用例 `stopped_run_ids_follow_each_producer_in_receipt_state_and_history`。
 - **已解决（加固第 2 步）。** 同任务已发布交付在权限轮换后仍列出可申请类型，查看证据正文时重新检查 preview/log 权限。回归用例 `same_task_published_source_types_survive_rotation`。
 - **已解决（加固第 2 步）。** 重放无 `reply_to` 的消息时，按回执游标核验原消息当前可见性。回归用例 `message_replay_without_reply_to_requires_visible_original`。

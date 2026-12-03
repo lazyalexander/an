@@ -65,12 +65,12 @@ def save_checkpoint(directory, value):
 def wake_events(events, head, plan_review_required):
     # The first wake may have submitted between the person's approval and
     # its own exit. Wait for the lease, then check the full unread batch.
-    submitted = {e.get("instruction_cursor") for e in events
+    submitted = {e.get("instruction_ack") for e in events
                  if e.get("actor") == "agent" and e.get("kind") == "submitted"}
     latest = max((e["cursor"] for e in events if (e.get("actor"), e.get("kind"))
                   == ("user", "instruction")), default=0)
-    proposed = {e["data"].get("instruction_cursor") for e in events
-                if e.get("kind") == "plan_proposed" and e["data"].get("instruction_cursor_explicit") is True}
+    proposed = {e.get("instruction_ack") for e in events
+                if e.get("kind") == "plan_proposed"}
     acknowledged = {cursor for cursor in submitted | proposed if cursor is not None}
     through = max(acknowledged, default=0) if plan_review_required else 0
     reported = {e["data"].get("delivery_cursor") for e in events if e.get("kind") == "message"
@@ -111,11 +111,21 @@ def signal_wake(proc, sig=signal.SIGTERM):
         pass
 
 
+def supports_instruction_ack(binary):
+    try:
+        probe = subprocess.run([binary, "runner-capabilities"], stdin=subprocess.DEVNULL,
+                               capture_output=True, check=True, timeout=5)
+        capabilities = json.loads(probe.stdout)
+        return isinstance(capabilities, list) and "instruction_ack" in capabilities
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 class Runner:
     def __init__(self, binary, settings, turns, mcp, root=None, retire=None, refresh=None):
         # The agent starts in its own directory: hand it an absolute binary path.
         found = shutil.which(binary)
-        self.binary = str(Path(found).resolve()) if found else binary
+        self.binary = str(Path(found).absolute()) if found else binary
         self.commands = Commands(self.binary)
         self.command = settings["command"]
         self.poll_s = settings["poll_ms"] / 1000
@@ -133,6 +143,28 @@ class Runner:
         self.thread = None
         self.retire = retire
         self.refresh = refresh
+        self.probe_lock = threading.Lock()
+        self.probe_key = None
+        self.probe_result = False
+
+    @property
+    def wakes_enabled(self):
+        if self.command is None:
+            return False
+        with self.probe_lock:
+            try:
+                selected = shutil.which(self.binary)
+                if selected is None:
+                    return False
+                path = Path(selected).resolve(strict=True)
+                stat = path.stat()
+            except (OSError, RuntimeError):
+                return False
+            key = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            if key != self.probe_key:
+                self.probe_result = supports_instruction_ack(str(path))
+                self.probe_key = key
+            return self.probe_result
 
     # -- lifecycle -------------------------------------------------------
     def start(self):
@@ -159,6 +191,8 @@ class Runner:
     def status(self, task):
         if self.command is None:
             return {"state": "off"}
+        if not self.wakes_enabled:
+            return {"state": "failed", "detail": "Upgrade the selected An binary for instruction_ack support"}
         with self.guard:
             if task in self.status_by_task:
                 return dict(self.status_by_task[task])
@@ -193,7 +227,7 @@ class Runner:
                         if self.refresh and authorities.get(task) != row["authority"]:
                             self.refresh(task)
                         authorities[task] = row["authority"]
-                        if self.command and row["cursor"] > saved["cursor"] and time.time() >= saved.get("retry_at", 0):
+                        if self.command is not None and row["cursor"] > saved["cursor"] and time.time() >= saved.get("retry_at", 0):
                             if not row["paused"] or task in self.procs:
                                 self.poll(task)
                     except (OSError, ValueError, KeyError) as exc:
@@ -219,6 +253,8 @@ class Runner:
                 signal_wake(running)
             elif state["authority"] != saved.get("authority"):
                 self.end_changed_wake(task)
+            return
+        if not self.wakes_enabled:
             return
         # Hold the lease through settlement. A still-running child also holds it
         # if its controller exits while waiting for its result.
@@ -258,6 +294,9 @@ class Runner:
             return
         cursor = saved["cursor"]
         state = self.an(task, "state", {"after": cursor})
+        # The executable may have been replaced between the probe and the state read.
+        if not self.wakes_enabled:
+            return
         events = state.get("events", [])
         reviewed = state.get("plan_review_required", False)
         triggers = wake_events(events, state.get("plan") or {}, reviewed)

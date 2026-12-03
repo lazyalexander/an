@@ -26,6 +26,15 @@ pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
     }
     let mut graph = find(&tx, "graph", task)?
         .unwrap_or(json!({"nodes":{},"revision":0,"events":[],"activity":{}}));
+    let tx = if reconfirm_for_action(action, || {
+        let pending = surfaces::pending_reconfirmation(&graph);
+        surfaces::reconfirm(&tx, task, &mut graph, pending)
+    })? {
+        tx.commit()?;
+        db.transaction_with_behavior(TransactionBehavior::Immediate)?
+    } else {
+        tx
+    };
     match action {
         "view" => projection::task(&tx, task, &t, graph),
         "deliveries" => deliveries::list(&tx, task, &t),
@@ -66,5 +75,36 @@ pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
             surfaces::handle(tx, lock, task, graph, action, args)
         }
         _ => anyhow::bail!("Unknown graph host action"),
+    }
+}
+
+fn reconfirm_for_action(action: &str, reconcile: impl FnOnce() -> Result<bool>) -> Result<bool> {
+    match action {
+        "view" | "panel" | "decision" | "viewed" | "respond" | "draft" => reconcile(),
+        _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_host_actions_skip_reconfirmation_scan() {
+        for action in [
+            "requests",
+            "catalog",
+            "conversation",
+            "control",
+            "finish",
+            "instruct",
+            "sources",
+            "evidence",
+            "deliveries",
+        ] {
+            assert!(
+                !reconfirm_for_action(action, || panic!("unexpected scan for {action}")).unwrap()
+            );
+        }
     }
 }

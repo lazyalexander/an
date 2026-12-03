@@ -22,8 +22,25 @@ pub fn root() -> Result<PathBuf> {
     reason = "central registry connection factory"
 )]
 pub fn connect() -> Result<Connection> {
-    let db = Connection::open(root()?.join("registry.sqlite3"))?;
+    let mut db = Connection::open(root()?.join("registry.sqlite3"))?;
     db.busy_timeout(crate::config::load()?.seconds("sqlite_busy_s"))?;
+    // The previous registry had no user_version (SQLite returns zero).
+    // Check under the writer lock before stamping an existing database.
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version != 1 {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!((0..=1).contains(&version), "Unsupported SQLite registry version {version}. Open a backup with the An release that wrote it and migrate through consecutive releases");
+        initialize_schema(&tx)?;
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
+    } else {
+        initialize_schema(&db)?;
+    }
+    Ok(db)
+}
+
+fn initialize_schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS objects (kind, id, body, PRIMARY KEY(kind,id));
         CREATE INDEX IF NOT EXISTS request_by_graph_attempt
@@ -42,8 +59,7 @@ pub fn connect() -> Result<Connection> {
         ON objects(json_extract(body,'$.task'), json_extract(body,'$.turn'))
         WHERE kind='request' AND json_extract(body,'$.state')='pending'",
     )?;
-    crate::provenance::schema(&db)?;
-    Ok(db)
+    crate::provenance::schema(db)
 }
 pub fn uid() -> String {
     uuid::Uuid::new_v4().simple().to_string()

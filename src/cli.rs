@@ -171,6 +171,10 @@ pub(crate) fn run() -> Result<()> {
         "Delegation limited to provenance"
     );
     match op.as_str() {
+        "runner-capabilities" => {
+            display(json!(["instruction_ack"]));
+            return Ok(());
+        }
         "task-cursors" => {
             display(permission::cursors(serde_json::from_reader(
                 std::io::stdin(),

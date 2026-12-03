@@ -187,7 +187,7 @@ record!(Schema {
 /// optional revision and attempt decorations are independently decoded strings.
 pub(super) fn stored_edges(
     row: &Value,
-    visible: impl Fn(&Value, &Value) -> anyhow::Result<bool>,
+    visible: impl Fn(&Value, &Value, bool) -> anyhow::Result<bool>,
 ) -> anyhow::Result<Value> {
     enum Target {
         Input,
@@ -212,7 +212,11 @@ pub(super) fn stored_edges(
             .collect();
         if !decoration.is_empty() {
             let decoration = Value::Object(decoration);
-            if visible(reference, &decoration)? {
+            if visible(
+                reference,
+                &decoration,
+                matches!(target, Target::Confirmation),
+            )? {
                 for (key, value) in decoration.as_object().unwrap() {
                     edge[key] = value.clone();
                 }
@@ -436,6 +440,8 @@ record!(EventHeader {
 });
 #[derive(Serialize)]
 pub(crate) struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) instruction_ack: Option<super::super::InstructionAck>,
     #[serde(flatten)]
     pub(super) header: EventHeader,
     #[serde(flatten)]
@@ -616,6 +622,7 @@ record!(MessageReceipt {
     cursor: u64,
 });
 record!(ProposalReceipt {
+    instruction_ack: u64,
     plan_id: String,
     plan_revision: u64,
     digest: String,

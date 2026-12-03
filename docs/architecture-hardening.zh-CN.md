@@ -58,9 +58,17 @@ Claude 倾向一次性补齐旧标记；Codex 建议读旧格式时仅凭不可�
 | 1. 先在 `architecture.toml` 和 `tests/architecture.rs` 登记证据投影、图转换提交两条边界，同步 Python 严格 schema 与检查器。只为已有调用点登记例外，逐步删减。**已完成。** 按函数登记投影允许项 44 个、待移除 3 个，另按表达式限定 19 个内部、已投影或可直接返回的输出。转换提交允许项 29 个（含 11 个测试或基准建库函数）、待移除 6 个，另登记 35 个借用连接写入或转调写入助手的函数。 | 常规 CI 接受当前树；在未授权位置直接读出或序列化私有证据、单独提交图转换的负例分别被拒。文本检查用于对常见写法发出告警。第 2 步用封闭的响应类型约束可返回的数据，第 3 步用借用事务的 API 约束写入与提交的归属。 | 建立防线，此步不关闭行为缺陷。 | 1–2 天 |
 | 2. **已完成。** `src/graph/projection` 在同一快照内构造 state、事件、view、wait、会话及计划历史页、请求、模型账本、来源目录、历史节点和消息、提交、计划回执。新建排队 attempt 单独记录 ID 的归属；旧库缺归属时只显示状态。已发布来源只列可申请类型，preview/log 继续按当前权限审批。证据投影允许项由 44 减至 37，待移除项由 3 减至 0。 | `closed_state_matches_previous_wire_for_owned_records` 核对旧响应及未知字段。`dual_registry_projection_is_identical_after_each_authority_rotation` 比较 turn、流策略、主机策略分别轮换后的实际读接口和历史位置。`test_dual_registry_wake_payload` 比较适配器 stdin 中的任务数据。 | 停止事件的 run ID、同任务来源类型、旧消息回执三项。 | 4–6 天 |
 | 3. **已实施。** 模型待批和预留、面板、交付、运行预留与输出端口均由调度器转换提交。外部启动和发送在意图提交后执行，另行结算。 | 已验证迁移前的重复模型请求、迁移后的原子性、撤权交错、交付游标顺序及未知发送恢复。写入失败或取消后，刷新和重启均显示对应终态。Apple Container 系统组与真实 agent trials 待运行。 | 文档保存失败后一直显示 `saving`，已关闭。 | 5–9 天 |
-| 4. 拆出 Ack；归并旧面板读取与回答的归属校验；在发布新 wire 字段前完成能力协商。 | 旧库中有可信提交凭据的 pending 面板可 list、answer 且只结算一次；不能证明的面板给出重新确认路径。新 client 连到缺 wake 权限能力的旧进程时即提示重启；兼容默认值可重连。 | 旧待确认面板、旧 detached controller 两项。 | 3–5 天 |
+| 4. **已实施。** Rust 校验显式指令位置并产生 `InstructionAck`。旧面板的投影与回答共用提交归属凭据。controller 连接时核对协议窗口、所需能力和有效配置。 | 固定旧版进程与 SQLite 样本已验证游标、审核与回执。可证明的面板沿用原请求并只结算一次，无法证明时由 controller 签发独立的新请求并保存审计关联。缺少 `wake-authority` 时返回可执行的重启命令。 | 旧待确认面板、旧 detached controller 两项已关闭。另关闭第 2 步的确认目标游标问题。 | 3–5 天 |
 | 5. 统一 Rust 事件判定、Studio 快照和 host 会话范围，切换 runner。 | 随机切页或暂停后恢复，待处理事项相同；在途撤权后旧 MCP 调用及 wait 失效，旧线程与迟到结果均不进入新会话。 | 已解决的在途撤权项作为回归，不重复计入待办。 | 4–6 天 |
 | 6. 测量节点定义的可见性扫描，再决定是否为定义版本及生产者建索引。扫描入口见 `src/graph/projection/visibility.rs` 的 `visible_definitions`。 | 固定节点数和查询页，在千条、万条提交或展开事件下记录查询耗时、扫描量及冷热结果；与第 1 步基线版本比较。若超出约定预算，索引须通过与旧扫描逐位置等价的权限测试，再复测。 | 节点可见性长历史性能未测。 | 基准 1–2 天，索引另估 |
+
+### 第 4 步的跨版本验收
+
+- 计划的 `instruction_cursor` 仍表示起草位置。提交或提案显式指定的游标必须指向本任务、当前权限下先前的用户指令。Rust 向事件读者提供校验后的 `instruction_ack`，runner 只消费该字段。旧提案的显式标记可以作为校验输入，只有起草位置的记录继续唤醒。升级沿用已存的计划摘要和幂等回执。
+- 旧版已审核提交可通过同一任务的提交回执、已消费计划、提交键和摘要核对归属。带权限的创建检查点或显式指令锚点也可证明归属。后续等待、重试或预览授权不能证明原声明。缺少凭据时，controller 在任务锁和同一事务内退役旧请求，建立独立的“是否重新审核”面板。`panel_reconfirmation` 保存旧节点、冻结的旧 activity、新节点和新请求 ID。新面板只收集本次决定，原面板的材料和发布动作仍须在当前权限下重新声明。
+- socket 协议支持 v2 和 v1，未声明版本的旧 client 按 v1 读取。新 client 要求 controller 声明 `wake-authority`。缺少该能力时，连接立即给出带原目标、harness、二进制及配置文件的 `an_host … restart` 命令。重启命令携带客户端解析后的 registry 绝对路径。新 client 在每个操作上绑定握手返回的实例 ID，controller 被替换后需要重新连接。启用 runner 前检查所选 An 二进制是否声明支持 `instruction_ack`。比较配置前补齐默认项并规范化环境变量名称列表。任务登记文件沿用原映射，独立的 `tasks.version` 支持 1、2，未标版本按 1 读取。SQLite `user_version` 支持 0、1。窗口外提示使用对应版本读取备份并逐版迁移。
+- 进程夹具 `studio/tests/fixtures/controller-v1.zip` 固定 `5ca5eb38` 的 controller、client、runner 和配置。`test_version_window_and_restart_command` 用真实旧进程创建任务，执行报错中的命令并用新旧 client 重连。`test_controller_crash_during_launched_wake_does_not_replay` 在旧 runner 的子进程持有租约期间模拟重启。`test_codex_thread_resumes_only_within_wake_authority` 覆盖旧的无权限目录标记的线程文件及轮换。
+- `tests/native_core/fixtures/v1-{reviewed,unreviewed}.json` 来自同一提交的旧二进制，以测试材料运行后导出对象、提交位置与节点历史。两份样本都有等待中的声明面板和排队交付。`previous_reviewed_panel_keeps_cursor_review_and_receipts` 核对原请求和回执，`previous_unproven_panel_issues_one_linked_controller_request` 检查重发、审计和旧入口拒绝。`confirmation_definition_uses_the_submission_checkpoint_after_target_retry` 验证交付重试后声明仍显示冻结目标。Apple Container 系统组和实际 agent trials 由用户另行运行。
 
 ### 第 3 步的崩溃与恢复记录
 
@@ -121,8 +129,15 @@ Claude 倾向一次性补齐旧标记；Codex 建议读旧格式时仅凭不可�
 
 - 历史事件中只有版本号的绑定按当前图尖端判断，追加无关事件后会从已返回的历史事件里消失；应按事件游标处的检查点解析（`src/graph/projection/producer.rs:276`）。
 - 模型后端返回的可选用量字段类型异常时，整份图状态读取失败；应单独解码并省略无效值（`src/graph/projection/mod.rs:113`）。
-- 同一权限下交付被取消重试后，确认面板冻结的目标在定义里消失；应按面板提交游标核对（`src/graph/projection/mod.rs:40`）。
+- **已解决（第 4 步）。** 确认目标与动作中的 attempt 在声明的提交游标核对。交付重试后仍可读原目标，执行发布时继续核对当前 attempt。
 - 对话和计划历史分页会先为整段历史建执行索引；这两类页面不需要，应直接用锚定可见性检查（`src/graph/projection/pages.rs:48`）。
+
+## 第 4 步已知遗留（延期，不阻塞）
+
+- 旧提交的归属校验逐条扫描提交回执。第 6 步测量长历史读取时比较批量查询与索引方案（`src/graph/projection/visibility.rs:118–120`）。
+- 每次轮询等待中的面板时，逐面板扫描声明历史。后续可在一次轮询内复用声明位置（`src/graph/surfaces.rs:62–64`）。
+- `connect()` 把 An 可执行文件的符号链接解析成目标路径后交给控制器，runner 监视的是旧目标。包管理器切换符号链接升级或回滚时，能力检查不会更新；应保留用户选择的绝对路径而不解引用（`studio/an_host/client.py:64–65`）。
+- Ack 能力探测超时或启动失败也被当作"不支持"并按文件身份缓存，一次偶发失败会让唤醒一直停用；应只在当次轮询停用，并带退避重试不确定的失败（`studio/an_host/runner.py:164–167`）。
 
 ## 用户已定（2026-12-02）
 

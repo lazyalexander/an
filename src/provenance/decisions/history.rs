@@ -58,7 +58,7 @@ pub fn view(db: &Connection, actor: &Actor, cursor: u64) -> Result<Value> {
     let snapshot = graph::ProducerSnapshot::new(db, &actor.task, &checkpoint, events, &authority)?;
     let mut nodes = std::collections::BTreeMap::new();
     for id in ids {
-        let projected = graph::historical_node(&snapshot, &id, visible.contains(&id), cursor)?;
+        let projected = graph::historical_node(&snapshot, &id, visible.get(&id).copied(), cursor)?;
         nodes.insert(id, projected);
     }
     let (control, event): (Option<String>, Option<String>) = db.query_row(

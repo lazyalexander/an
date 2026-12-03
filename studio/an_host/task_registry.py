@@ -6,6 +6,19 @@ import threading
 import uuid
 
 
+REGISTRY_VERSION = 2
+
+
+def check_version(directory):
+    try:
+        version = (directory / "tasks.version").read_text().strip()
+    except FileNotFoundError:
+        return  # Protocol-independent v1 task map.
+    if version not in ("1", str(REGISTRY_VERSION)):
+        raise ValueError("Unsupported task registry version. Open a backup with the Studio "
+                         "release that wrote it and migrate through consecutive releases")
+
+
 class TaskRegistry:
     def __init__(self, directory, commands):
         self.directory = directory
@@ -17,6 +30,7 @@ class TaskRegistry:
         self.mcp = {}
 
     def restore(self, attached_task):
+        check_version(self.directory)
         records = json.loads(self.state.read_text()) if self.state.exists() else {}
         for key, record in records.items():
             self.turns[key] = record.get("owner") or record.get("an", {}).get(
@@ -43,6 +57,9 @@ class TaskRegistry:
                     self.delegate(key, owner)
 
     def save(self):
+        marker = self.directory / "tasks.version.tmp"
+        marker.write_text(str(REGISTRY_VERSION))
+        marker.replace(self.directory / "tasks.version")
         pending = self.state.with_suffix(".tmp")
         pending.write_text(
             json.dumps({key: {"owner": owner} for key, owner in self.turns.items()})

@@ -49,13 +49,13 @@ def host(route, **body):
     return json.loads(proc.stdout)
 
 
-def make_runner(home):
+def make_runner(home, binary=BINARY):
     settings = {**config.load()["agent"], "command": [sys.executable, str(FAKE)], "poll_ms": 50,
                 "timeout_s": 30}
     token = json.loads(subprocess.check_output([BINARY,"permission","delegate","--task","t"]))["agent_token"]
     mcp = {"t": {"an": {"command": str(BINARY), "args": ["mcp", "--task", "t"],
                         "env": {"AN_HOME": str(home), "AN_AGENT_TOKEN": token}}}}
-    return Runner(str(BINARY), settings, {"t": os.environ["AN_TURN"]}, mcp)
+    return Runner(str(binary), settings, {"t": os.environ["AN_TURN"]}, mcp)
 
 
 def messages():
@@ -160,7 +160,8 @@ def test_failed_spawn_retries_original_instruction_after_restart(task):
         restarted.close()
 
 
-def test_controller_crash_during_launched_wake_does_not_replay(task):
+@pytest.mark.parametrize("previous", [False, True], ids=["current", "v1"])
+def test_controller_crash_during_launched_wake_does_not_replay(task, previous_studio, previous):
     host("instruct", text="first", revision=0)
     # Keep the launched harness alive across controller death, then let it exit.
     pilot = """
@@ -182,8 +183,9 @@ while not Path("settle").exists() and time.monotonic() < end:
     time.sleep(.02)
 """
     directory = task / "agents" / "t"
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, [ROOT / "studio", FAKE.parent]))}
-    proc = subprocess.Popen([sys.executable, "-c", pilot, str(task), child], env=env)
+    install = previous_studio if previous else ROOT / "studio"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, [install, ROOT / "studio", FAKE.parent]))}
+    proc = subprocess.Popen([sys.executable, "-c", pilot, str(task), child], env=env, cwd=install)
     try:
         until(lambda: (directory / "received").exists())
         proc.kill()
@@ -282,8 +284,14 @@ def test_launched_command_failure_preserves_log_and_never_replays(task):
     assert not wakes(task) and checkpoint(directory)["cursor"] == cursor
 
 
-def test_stop_terminates_the_harness_child_process(task):
-    runner = make_runner(task)
+@pytest.mark.parametrize("rollback", [False, True], ids=["current", "binary_rollback"])
+def test_stop_terminates_the_harness_child_process(task, rollback):
+    selected = task / "an"
+    forward = f"os.execv({str(BINARY)!r}, [{str(BINARY)!r}, *sys.argv[1:]])\n"
+    header = f"#!{sys.executable}\nimport os, sys\n"
+    selected.write_text(header + forward)
+    selected.chmod(0o700)
+    runner = make_runner(task, selected)
     child = """
 import signal, sys, time
 from pathlib import Path
@@ -301,10 +309,21 @@ time.sleep(10)
     runner.poll("t")
     try:
         until(lambda: (directory / "child-ready").exists())
+        if rollback:
+            selected.write_text(header + 'if sys.argv[1:] == ["runner-capabilities"]: sys.exit(2)\n' + forward)
         host("control", action="stop")
         runner.poll("t")
-        until(lambda: runner.status("t")["state"] == "failed", timeout=3)
-        assert (directory / "child-stopped").exists()
+        until(lambda: (directory / "child-stopped").exists(), timeout=3)
+        until(lambda: "t" not in runner.procs)
+        if rollback:
+            host("control", action="resume")
+            host("instruct", text="later", revision=0)
+            cursor = checkpoint(directory)["cursor"]
+            runner.poll("t")
+            assert checkpoint(directory)["cursor"] == cursor
+            assert "t" not in runner.procs
+        else:
+            assert runner.status("t")["state"] == "failed"
     finally:
         runner.close()
 
@@ -574,7 +593,8 @@ codex_agent.main()
     runner.passthrough = ["CODEX_HOME"]
     runner.command = [sys.executable, "-c", adapter, str(ROOT / "examples/agents"), str(cli), str(calls),
                       str(ROOT / "tests"), str(BINARY)]
-    (runner.directory("t") / "thread").write_text("legacy-unscoped-thread")
+    legacy_thread = FAKE.parent / "fixtures/v1-thread"
+    (runner.directory("t") / "thread").write_bytes(legacy_thread.read_bytes())
     try:
         yield runner, calls
     finally:
@@ -764,3 +784,69 @@ Path('observation.json').write_text(json.dumps(payload))
         finally:
             runner.close()
     assert observations[0] == observations[1]
+
+
+def test_runner_caches_probe_across_polls_until_upgrade_or_rollback(task, monkeypatch):
+    import an_host.runner as runner_module
+
+    probes = []
+    probe = runner_module.supports_instruction_ack
+
+    def counted_probe(binary):
+        probes.append(binary)
+        return probe(binary)
+
+    monkeypatch.setattr(runner_module, "supports_instruction_ack", counted_probe)
+    cursor = host("instruct", text="already handled", revision=0)["cursor"]
+    host("submit", base_revision=0, instruction_cursor=cursor, idempotency_key="done",
+         nodes=[{"id": "note", "kind": "delivery", "inputs": {"note": {"input": "note.txt"}}, "outputs": []}])
+    # Proxy the selected CLI with the legacy wire shape and no capability verb.
+    legacy = task / "an-v1"
+    legacy.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys
+binary = {str(BINARY)!r}
+args = sys.argv[1:]
+if args == ["runner-capabilities"]:
+    sys.exit(2)
+if args[-1] == "state":
+    state = json.loads(subprocess.check_output([binary, *args]))
+    for event in state["events"]:
+        event.pop("instruction_ack", None)
+    print(json.dumps(state))
+else:
+    os.execv(binary, [binary, *args])
+""")
+    legacy.chmod(0o700)
+    current = make_runner(task)
+    settings = {**config.load()["agent"], "command": current.command}
+    old = Runner(str(legacy), settings, current.turns, current.mcp)
+    saved = old.directory("t") / "cursor"
+    saved.write_text("0")
+    old.poll("t")
+    assert "Upgrade" in old.status("t")["detail"]
+    assert saved.read_text() == "0" and not wakes(task)
+    old.poll("t")
+    assert len(probes) == 1
+    previous = legacy.read_text()
+    legacy.write_text(f"#!{sys.executable}\nimport os, sys\nos.execv({str(BINARY)!r}, [{str(BINARY)!r}, *sys.argv[1:]])\n")
+    old.poll("t")
+    cursor = checkpoint(saved.parent)["cursor"]
+    assert cursor == host("state")["cursor"]
+    assert not wakes(task)
+    host("instruct", text="wake after upgrade", revision=1)
+    old.poll("t")
+    until(lambda: len(messages()) == 1 and old.status("t")["state"] == "idle")
+    cursor = checkpoint(saved.parent)["cursor"]
+    assert len(probes) == 2
+    replacement = task / "rollback"
+    replacement.write_text(previous)
+    replacement.chmod(0o700)
+    replacement.replace(legacy)
+    host("instruct", text="new work", revision=1)
+    old.poll("t")
+    assert "Upgrade" in old.status("t")["detail"]
+    assert checkpoint(saved.parent)["cursor"] == cursor
+    assert len(wakes(task)) == 1
+    old.poll("t")
+    assert len(probes) == 3
+    old.close()

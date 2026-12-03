@@ -22,7 +22,7 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         parser.error(f"config: {exc}")
     graph_server.serve(args.task, args.an, args.port, args.open_ui, settings,
-                       workspace=args.workspace, harness=args.harness)
+                       workspace=args.workspace, harness=args.harness, config_path=args.config)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,711 @@
+{
+  "objects": [
+    [
+      "admission",
+      "demo",
+      {
+        "manifest": {
+          "schema": "an.spool/v2",
+          "panels": {
+            "verify": {
+              "title": "Verify the release note",
+              "kind": "surface",
+              "bindings": [
+                "note"
+              ],
+              "decision": {
+                "type": "confirm"
+              }
+            }
+          }
+        },
+        "code_revision": "code"
+      }
+    ],
+    [
+      "effect",
+      "3055cd746775488b8a67ebc5ae7aa0d3",
+      {
+        "authority": "intent",
+        "details": [
+          "a7dd8cef41ac42f18b57232fbfa91a7e",
+          "note-rev"
+        ],
+        "intent": "4d164a3ab8b04330b9792897bf793900",
+        "operation": "preview",
+        "revisions": [
+          "active",
+          "legacy",
+          "legacy"
+        ],
+        "route": {
+          "destination": "studio",
+          "operation": "preview",
+          "origin": "task-input:note",
+          "revision": "note-rev",
+          "source": {
+            "input": "note"
+          }
+        },
+        "scope": [
+          "task-input:note",
+          "note",
+          "studio"
+        ],
+        "task": "task"
+      }
+    ],
+    [
+      "graph",
+      "task",
+      {
+        "activity": {
+          "later": {
+            "attempt": 1,
+            "id": "cd9db194e55e4bf8932b27d71d6ef060",
+            "status": "queued"
+          },
+          "review": {
+            "attempt": 1,
+            "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+            "bindings": {
+              "note": {
+                "revision": "note-rev",
+                "source": "note"
+              }
+            },
+            "id": "a7dd8cef41ac42f18b57232fbfa91a7e",
+            "requests": {},
+            "status": "waiting"
+          }
+        },
+        "events": [
+          {
+            "actor": "user",
+            "cursor": 1,
+            "data": {
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "context": {
+                "events_advanced": null,
+                "received_cursor": 0,
+                "seen_cursor": null
+              },
+              "revision": 0,
+              "seen_revision": 0,
+              "stale": false,
+              "text": "Review the note"
+            },
+            "kind": "instruction",
+            "node": "task",
+            "time_ms": 1796247083304
+          },
+          {
+            "actor": "agent",
+            "cursor": 2,
+            "data": {
+              "cursor": 2,
+              "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+              "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+              "plan_revision": 1,
+              "status": "pending"
+            },
+            "kind": "plan_proposed",
+            "node": "task",
+            "time_ms": 1796247083320
+          },
+          {
+            "actor": "user",
+            "cursor": 3,
+            "data": {
+              "action": "run",
+              "controller": "controller:task",
+              "cursor": 3,
+              "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+              "feedback": "",
+              "idempotency_key": "run",
+              "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+              "plan_revision": 1,
+              "review_id": "8342911774114a7ab41dbc511a9a233f",
+              "stage": "plan",
+              "task": "task",
+              "time_ms": 1796247083326
+            },
+            "kind": "plan_approved",
+            "node": "task",
+            "time_ms": 1796247083326
+          },
+          {
+            "actor": "agent",
+            "cursor": 4,
+            "kind": "submitted",
+            "nodes": [
+              "review",
+              "later"
+            ],
+            "retry": null,
+            "revision": 1,
+            "supersede": null,
+            "time_ms": 1796247083334
+          },
+          {
+            "actor": "host",
+            "cursor": 5,
+            "data": {
+              "attempt": 1,
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "bindings": {
+                "note": {
+                  "revision": "note-rev",
+                  "source": "note"
+                }
+              },
+              "id": "a7dd8cef41ac42f18b57232fbfa91a7e",
+              "requests": {},
+              "status": "waiting"
+            },
+            "kind": "waiting",
+            "node": "review",
+            "time_ms": 1796247083335
+          }
+        ],
+        "nodes": {
+          "later": {
+            "after": [
+              "review"
+            ],
+            "id": "later",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "delivery",
+            "outputs": []
+          },
+          "review": {
+            "id": "review",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "surface",
+            "outputs": [
+              "response"
+            ],
+            "package": {
+              "code_revision": "code",
+              "declaration": {
+                "bindings": [
+                  "note"
+                ],
+                "decision": {
+                  "type": "confirm"
+                },
+                "kind": "surface",
+                "title": "Verify the release note"
+              },
+              "manifest_digest": null
+            },
+            "panel": "verify",
+            "response": {
+              "properties": {
+                "confirmed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "confirmed"
+              ],
+              "type": "object"
+            },
+            "spool": "fixture@demo",
+            "title": "Verify the release note"
+          }
+        },
+        "plan": {
+          "cursor": 2,
+          "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+          "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+          "plan_revision": 1,
+          "status": "consumed"
+        },
+        "revision": 1
+      }
+    ],
+    [
+      "graph_ready",
+      "a7dd8cef41ac42f18b57232fbfa91a7e",
+      {
+        "attempt": 1,
+        "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+        "bindings": {
+          "note": {
+            "revision": "note-rev",
+            "source": "note"
+          }
+        },
+        "id": "a7dd8cef41ac42f18b57232fbfa91a7e",
+        "requests": {},
+        "status": "waiting"
+      }
+    ],
+    [
+      "graph_submission",
+      "[\"task\", \"submit\"]",
+      {
+        "args": {
+          "base_revision": 0,
+          "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+          "idempotency_key": "submit",
+          "nodes": [
+            {
+              "id": "review",
+              "inputs": {
+                "note": {
+                  "input": "note"
+                }
+              },
+              "kind": "surface",
+              "outputs": [
+                "response"
+              ],
+              "panel": "verify",
+              "spool": "fixture@demo"
+            },
+            {
+              "after": [
+                "review"
+              ],
+              "id": "later",
+              "inputs": {
+                "note": {
+                  "input": "note"
+                }
+              },
+              "kind": "delivery",
+              "outputs": []
+            }
+          ],
+          "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+          "plan_revision": 1
+        },
+        "plan_reviewed": true,
+        "receipt": {
+          "cursor": 4,
+          "revision": 1,
+          "status": "accepted"
+        }
+      }
+    ],
+    [
+      "intent",
+      "task",
+      {
+        "decisions": [
+          "allow",
+          "ask"
+        ],
+        "id": "4d164a3ab8b04330b9792897bf793900",
+        "instruction_cursor": 0,
+        "model": null,
+        "previous": [],
+        "routes": [
+          {
+            "destination": "studio",
+            "operation": "preview",
+            "origin": "task-input:note",
+            "revision": "note-rev",
+            "source": {
+              "input": "note"
+            }
+          },
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "revision": "note-rev",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "stamp": [
+          "active",
+          "legacy",
+          "legacy"
+        ],
+        "status": "decided",
+        "task": "task",
+        "turn_scope": true
+      }
+    ],
+    [
+      "intent_history",
+      "4d164a3ab8b04330b9792897bf793900",
+      {
+        "decisions": [
+          "allow",
+          "ask"
+        ],
+        "id": "4d164a3ab8b04330b9792897bf793900",
+        "instruction_cursor": 0,
+        "model": null,
+        "routes": [
+          {
+            "destination": "studio",
+            "operation": "preview",
+            "origin": "task-input:note",
+            "revision": "note-rev",
+            "source": {
+              "input": "note"
+            }
+          },
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "revision": "note-rev",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "stamp": [
+          "active",
+          "legacy",
+          "legacy"
+        ],
+        "status": "decided",
+        "task": "task",
+        "turn_scope": true
+      }
+    ],
+    [
+      "intent_version",
+      "4d164a3ab8b04330b9792897bf793900:0",
+      "note-rev"
+    ],
+    [
+      "plan_idempotency",
+      "[\"task\", \"plan_propose\", \"draft\"]",
+      {
+        "args": {
+          "base_revision": 0,
+          "idempotency_key": "draft",
+          "nodes": [
+            {
+              "id": "review",
+              "inputs": {
+                "note": {
+                  "input": "note"
+                }
+              },
+              "kind": "surface",
+              "outputs": [
+                "response"
+              ],
+              "panel": "verify",
+              "spool": "fixture@demo"
+            },
+            {
+              "after": [
+                "review"
+              ],
+              "id": "later",
+              "inputs": {
+                "note": {
+                  "input": "note"
+                }
+              },
+              "kind": "delivery",
+              "outputs": []
+            }
+          ],
+          "previous_plan_revision": 0,
+          "routes": [
+            {
+              "destination": "studio",
+              "operation": "preview",
+              "origin": "task-input:note",
+              "source": {
+                "input": "note"
+              }
+            },
+            {
+              "destination": "task",
+              "operation": "publish",
+              "origin": "task-input:note",
+              "source": {
+                "input": "note"
+              }
+            }
+          ],
+          "steps": []
+        },
+        "receipt": {
+          "cursor": 2,
+          "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+          "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+          "plan_revision": 1,
+          "status": "pending"
+        }
+      }
+    ],
+    [
+      "plan_idempotency",
+      "[\"task\", \"review\", \"run\"]",
+      {
+        "args": {
+          "action": "run",
+          "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+          "idempotency_key": "run",
+          "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+          "plan_revision": 1
+        },
+        "receipt": {
+          "cursor": 3,
+          "plan_revision": 1,
+          "review_id": "8342911774114a7ab41dbc511a9a233f",
+          "status": "approved"
+        }
+      }
+    ],
+    [
+      "plan_review",
+      "8342911774114a7ab41dbc511a9a233f",
+      {
+        "action": "run",
+        "controller": "controller:task",
+        "cursor": 3,
+        "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+        "feedback": "",
+        "idempotency_key": "run",
+        "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+        "plan_revision": 1,
+        "review_id": "8342911774114a7ab41dbc511a9a233f",
+        "stage": "plan",
+        "task": "task",
+        "time_ms": 1796247083326
+      }
+    ],
+    [
+      "plan_revision",
+      "[\"task\", 1]",
+      {
+        "base_revision": 0,
+        "context": {
+          "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+          "base_revision": 0,
+          "catalog_digest": "ec4cd5d3e6a85bab43d6c12da09cb20f5da22c5ce1b91817a52edc3dada64e78",
+          "instruction": {
+            "actor": "user",
+            "cursor": 1,
+            "data": {
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "context": {
+                "events_advanced": null,
+                "received_cursor": 0,
+                "seen_cursor": null
+              },
+              "revision": 0,
+              "seen_revision": 0,
+              "stale": false,
+              "text": "Review the note"
+            },
+            "kind": "instruction",
+            "node": "task",
+            "time_ms": 1796247083304
+          }
+        },
+        "cursor": 2,
+        "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+        "instruction_cursor": 1,
+        "nodes": [
+          {
+            "id": "review",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "surface",
+            "outputs": [
+              "response"
+            ],
+            "panel": "verify",
+            "spool": "fixture@demo"
+          },
+          {
+            "after": [
+              "review"
+            ],
+            "id": "later",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "delivery",
+            "outputs": []
+          }
+        ],
+        "normalized_routes": [
+          {
+            "destination": "studio",
+            "operation": "preview",
+            "origin": "task-input:note",
+            "revision": "note-rev",
+            "source": {
+              "input": "note"
+            }
+          },
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "revision": "note-rev",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+        "plan_revision": 1,
+        "previous_plan_revision": 0,
+        "routes": [
+          {
+            "destination": "studio",
+            "operation": "preview",
+            "origin": "task-input:note",
+            "source": {
+              "input": "note"
+            }
+          },
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "steps": [],
+        "task": "task"
+      }
+    ],
+    [
+      "plan_state",
+      "[\"task\", 1]",
+      {
+        "graph_revision": 1,
+        "review": {
+          "action": "run",
+          "controller": "controller:task",
+          "cursor": 3,
+          "digest": "29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7",
+          "feedback": "",
+          "idempotency_key": "run",
+          "plan_id": "07f256d18f3e4a46a3a5ab2e31640732",
+          "plan_revision": 1,
+          "review_id": "8342911774114a7ab41dbc511a9a233f",
+          "stage": "plan",
+          "task": "task",
+          "time_ms": 1796247083326
+        },
+        "status": "consumed",
+        "submission_key": "submit"
+      }
+    ],
+    [
+      "revision",
+      "note-rev",
+      {
+        "note.txt": "b2s="
+      }
+    ],
+    [
+      "task",
+      "task",
+      {
+        "inputs": {
+          "note": "note-rev"
+        },
+        "plan_review_required": true,
+        "work": {
+          "fixture@demo": "work"
+        }
+      }
+    ]
+  ],
+  "pv_point": [
+    [
+      "task",
+      1,
+      0,
+      null,
+      "{\"actor\":\"user\",\"cursor\":1,\"data\":{\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"context\":{\"events_advanced\":null,\"received_cursor\":0,\"seen_cursor\":null},\"revision\":0,\"seen_revision\":0,\"stale\":false,\"text\":\"Review the note\"},\"kind\":\"instruction\",\"node\":\"task\",\"time_ms\":1796247083304}"
+    ],
+    [
+      "task",
+      2,
+      0,
+      null,
+      "{\"actor\":\"agent\",\"cursor\":2,\"data\":{\"cursor\":2,\"digest\":\"29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7\",\"plan_id\":\"07f256d18f3e4a46a3a5ab2e31640732\",\"plan_revision\":1,\"status\":\"pending\"},\"kind\":\"plan_proposed\",\"node\":\"task\",\"time_ms\":1796247083320}"
+    ],
+    [
+      "task",
+      3,
+      0,
+      null,
+      "{\"actor\":\"user\",\"cursor\":3,\"data\":{\"action\":\"run\",\"controller\":\"controller:task\",\"cursor\":3,\"digest\":\"29914c9193c12f5fcbac6452ba3828c57a4f2756e5efc9a9352659cd6a646eb7\",\"feedback\":\"\",\"idempotency_key\":\"run\",\"plan_id\":\"07f256d18f3e4a46a3a5ab2e31640732\",\"plan_revision\":1,\"review_id\":\"8342911774114a7ab41dbc511a9a233f\",\"stage\":\"plan\",\"task\":\"task\",\"time_ms\":1796247083326},\"kind\":\"plan_approved\",\"node\":\"task\",\"time_ms\":1796247083326}"
+    ],
+    [
+      "task",
+      4,
+      1,
+      null,
+      "{\"actor\":\"agent\",\"cursor\":4,\"kind\":\"submitted\",\"nodes\":[\"review\",\"later\"],\"retry\":null,\"revision\":1,\"supersede\":null,\"time_ms\":1796247083334}"
+    ],
+    [
+      "task",
+      5,
+      1,
+      null,
+      "{\"actor\":\"host\",\"cursor\":5,\"data\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"note-rev\",\"source\":\"note\"}},\"id\":\"a7dd8cef41ac42f18b57232fbfa91a7e\",\"requests\":{},\"status\":\"waiting\"},\"kind\":\"waiting\",\"node\":\"review\",\"time_ms\":1796247083335}"
+    ]
+  ],
+  "pv_node": [
+    [
+      "task",
+      "later",
+      4
+    ],
+    [
+      "task",
+      "review",
+      4
+    ]
+  ],
+  "pv_node_history": [
+    [
+      "task",
+      "later",
+      4,
+      "{\"node\":{\"after\":[\"review\"],\"id\":\"later\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"delivery\",\"outputs\":[]},\"activity\":{\"attempt\":1,\"id\":\"cd9db194e55e4bf8932b27d71d6ef060\",\"status\":\"queued\"},\"driver\":null}"
+    ],
+    [
+      "task",
+      "review",
+      4,
+      "{\"node\":{\"id\":\"review\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"surface\",\"outputs\":[\"response\"],\"package\":{\"code_revision\":\"code\",\"declaration\":{\"bindings\":[\"note\"],\"decision\":{\"type\":\"confirm\"},\"kind\":\"surface\",\"title\":\"Verify the release note\"},\"manifest_digest\":null},\"panel\":\"verify\",\"response\":{\"properties\":{\"confirmed\":{\"type\":\"boolean\"}},\"required\":[\"confirmed\"],\"type\":\"object\"},\"spool\":\"fixture@demo\",\"title\":\"Verify the release note\"},\"activity\":{\"attempt\":1,\"id\":\"a7dd8cef41ac42f18b57232fbfa91a7e\",\"status\":\"queued\"},\"driver\":null}"
+    ],
+    [
+      "task",
+      "review",
+      5,
+      "{\"node\":{\"id\":\"review\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"surface\",\"outputs\":[\"response\"],\"package\":{\"code_revision\":\"code\",\"declaration\":{\"bindings\":[\"note\"],\"decision\":{\"type\":\"confirm\"},\"kind\":\"surface\",\"title\":\"Verify the release note\"},\"manifest_digest\":null},\"panel\":\"verify\",\"response\":{\"properties\":{\"confirmed\":{\"type\":\"boolean\"}},\"required\":[\"confirmed\"],\"type\":\"object\"},\"spool\":\"fixture@demo\",\"title\":\"Verify the release note\"},\"activity\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"note-rev\",\"source\":\"note\"}},\"id\":\"a7dd8cef41ac42f18b57232fbfa91a7e\",\"requests\":{},\"status\":\"waiting\"},\"driver\":null}"
+    ]
+  ]
+}

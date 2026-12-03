@@ -42,6 +42,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 
+use instructions::InstructionAck;
+
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key]
         .as_str()
@@ -67,6 +69,13 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     if matches!(op, "graph_state" | "graph_wait") {
         tx.commit()?;
         advance(&mut db, task, &mut graph, &lock)?;
+        // A previous writer may have committed graph_ready before its waiting checkpoint.
+        let pending = surfaces::pending_reconfirmation(&graph);
+        if !pending.is_empty() {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            surfaces::reconfirm(&tx, task, &mut graph, pending)?;
+            tx.commit()?;
+        }
         let tx = db.transaction()?;
         let graph = find(&tx, "graph", task)?.unwrap_or_else(empty);
         let after = args["after"].as_u64().unwrap_or(0);
@@ -98,22 +107,8 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     if record["plan_review_required"] == true {
         plan::consume(&tx, task, &record, &mut graph, args)?;
     }
-    let instruction_cursor = args.get("instruction_cursor");
-    if let Some(cursor) = instruction_cursor {
-        let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
-        ensure!(
-            cursor.as_u64().is_some_and(|n| n > 0)
-                && graph["events"]
-                    .as_array()
-                    .context("Missing graph events")?
-                    .iter()
-                    .any(|e| e["cursor"] == *cursor
-                        && e["actor"] == "user"
-                        && e["kind"] == "instruction"
-                        && e["data"]["authority"] == authority),
-            "Expected an instruction from the current task and authority"
-        );
-    }
+    let authority = hash(canonical(&permission::stamp(&tx, task)?).as_bytes());
+    let ack = InstructionAck::supplied(task, &authority, &graph, args)?;
     if args["base_revision"] != graph["revision"] {
         let revision = revision_number(&graph)?;
         return projection::position_receipt(revision, None, Some("conflict"));
@@ -174,8 +169,8 @@ pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
     if record["plan_review_required"] == true {
         submission["plan_revision"] = args["plan_revision"].clone();
     }
-    if let Some(cursor) = instruction_cursor {
-        submission["instruction_cursor"] = cursor.clone();
+    if let Some(ack) = ack {
+        submission["instruction_cursor"] = json!(ack);
     }
     if let Some(cause) = args.get("decision_receipt") {
         crate::provenance::require_accepted(
@@ -218,10 +213,14 @@ pub(crate) fn intent_decided(db: &Connection, task: &str, card: &Value) -> Resul
     };
     let mut graph = get(db, "graph", task)?;
     let events = graph["events"].as_array().context("Invalid graph events")?;
+    let authority = evidence::digest(&card["stamp"]);
+    let stamp = authority.as_str().context("Missing decision authority")?;
     if events.iter().any(|e| {
-        (e["kind"] == "submitted" && e["actor"] == "agent" && e["instruction_cursor"] == cursor)
-            || (e["kind"] == "instruction"
-                && e["actor"] == "user"
+        (e["kind"] == "submitted"
+            && InstructionAck::recorded(task, stamp, events, e)
+                .is_some_and(|ack| ack.cursor() == cursor))
+            || (instruction_visible(e, stamp)
+                && e["node"] == task
                 && e["cursor"].as_u64().is_some_and(|n| n > cursor))
     }) {
         return Ok(());

@@ -23,6 +23,7 @@ enum Reason {
     },
     PlanApproved(PlanWake),
     ReviewFeedback(PlanWake),
+    PlanProposalRequired,
     AwaitingPlanReview {
         plan_id: Option<String>,
         plan_revision: Option<u64>,
@@ -75,6 +76,16 @@ pub(in crate::graph) fn wait(
     let snapshot = ProducerSnapshot::new(db, task, graph, events, &authority)?;
     for row in &events[after as usize..] {
         let cursor = read(&row["cursor"])?;
+        if row["kind"] == "plan_approved"
+            && find(
+                db,
+                "plan_state",
+                &plan::revision_key(task, &row["data"]["plan_revision"]),
+            )?
+            .is_some_and(|state| state["status"] == "graph_changed")
+        {
+            continue;
+        }
         if !matches!(
             row["kind"].as_str(),
             Some("instruction" | "review_feedback" | "plan_approved")
@@ -136,6 +147,9 @@ fn settled(
         .as_object()
         .context("Missing graph activity")?;
     let head = &graph["plan"];
+    if head["status"] == "graph_changed" && plan::visible_revision(db, task, head, authority)? {
+        return Ok(Reason::PlanProposalRequired);
+    }
     if head["status"] == "pending" && plan::visible_revision(db, task, head, authority)? {
         return Ok(Reason::AwaitingPlanReview {
             plan_id: read(&head["plan_id"])?,

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -11,7 +12,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from an_host.client import call, connect, controller_directory
+from an_host import protocol
+from an_host.client import call, connect, controller_directory, stop
 from orchestrator.config import load
 
 STUDIO = Path(__file__).resolve().parents[1]
@@ -54,7 +56,7 @@ def test_workspace_controller_runs_with_only_headless_files(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("scope", ["task", "workspace"])
 @pytest.mark.parametrize("explicit_default", [False, True], ids=["legacy", "explicit-off"])
-def test_legacy_detached_controller_reconnect_and_stop(tmp_path, monkeypatch, scope, explicit_default):
+def test_effective_configuration_reconnect_and_stop(tmp_path, monkeypatch, scope, explicit_default):
     monkeypatch.setenv("AN_HOME", str(tmp_path))
     workspace, _ = setup_workspace(tmp_path)
     if scope == "task":
@@ -73,7 +75,7 @@ def test_legacy_detached_controller_reconnect_and_stop(tmp_path, monkeypatch, sc
         del stored["plan_review_required"]
     _, directory = controller_directory(task, workspace, "studio", create=True)
     options = dict(binary=str(BINARY.resolve()), task=task, workspace=workspace, harness="studio", agent=stored)
-    # Start the real exact-comparison server with the persisted option shape,
+    # Start the controller with the persisted option shape,
     # independently of the new client's handshake and launcher.
     server = subprocess.Popen([sys.executable, "-m", "an_host.server", str(directory)], cwd=STUDIO,
                               stdin=subprocess.PIPE, text=True, start_new_session=True)
@@ -104,6 +106,40 @@ def test_legacy_detached_controller_reconnect_and_stop(tmp_path, monkeypatch, sc
         if server.poll() is None:
             server.terminate()
             server.wait(timeout=5)
+
+
+def test_version_window_and_restart_command(tmp_path, monkeypatch, previous_studio):
+    """Old client/new server works. A new client diagnoses a v1 server before use."""
+    monkeypatch.setenv("AN_HOME", str(tmp_path))
+    workspace, _ = setup_workspace(tmp_path)
+    target = ["--workspace", workspace, "--harness", "test", "--an", str(BINARY)]
+    cli = [sys.executable, "-m", "an_host", *target]
+    # The v1 client launches its controller and persists the task registry.
+    original = json.loads(subprocess.check_output([*cli, "start", "previous task"], cwd=previous_studio, timeout=10))["task"]
+    agent = load()["agent"]
+    _, directory = controller_directory(None, workspace, "test")
+    options = dict(task=None, workspace=workspace, harness="test", binary=str(BINARY), agent=agent)
+    try:
+        with pytest.raises(ValueError, match="lacks wake-authority") as denied:
+            connect(str(BINARY), None, workspace, "test", agent)
+        v1_options = json.loads((previous_studio / "config/studio.json").read_text())["agent"]
+        with pytest.raises(ValueError, match="lacks wake-authority"):
+            connect(str(BINARY), None, workspace, "test", v1_options)
+        recovery = str(denied.value).split("Restart the controller with ")[1]
+        assert shlex.join([*target, "restart"]) in recovery
+        subprocess.run(recovery, shell=True, check=True, timeout=10)
+        hello = call(directory, dict(action="connect", protocol=2, options=options))
+        assert hello["protocol"] == 2
+        assert "wake-authority" in hello["capabilities"]
+        view = call(directory, dict(action="view", task=original, body={}))
+        assert view["authorized"]
+        assert "previous task" in json.dumps(view)
+        subprocess.run([*cli, "serve"], cwd=previous_studio, check=True, timeout=10)
+        for version in (0, 3):
+            with pytest.raises(protocol.IncompatibleController, match="Unsupported controller protocol"):
+                call(directory, dict(action="connect", protocol=version, options=options))
+    finally:
+        subprocess.run([*cli, "stop"], cwd=STUDIO, check=True, timeout=10)
 
 
 def test_restart_studio(tmp_path, monkeypatch):
@@ -342,3 +378,111 @@ process.stdout.write(context.permissionScope({operation:"preview", evidence_type
 """
     label = subprocess.check_output(["node", "-e", script], cwd=graph_dir, text=True)
     assert label == "selected / editor / output"
+
+
+def test_future_registry_rejected_before_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("AN_HOME", str(tmp_path))
+    _, directory = controller_directory(None, "w", "studio", create=True)
+    registry = tmp_path / "controllers" / directory.name
+    registry.mkdir(parents=True)
+    marker = registry / "tasks.version"
+    marker.write_text("3")
+    with pytest.raises(ValueError, match="migrate through consecutive releases"):
+        connect(str(BINARY), None, "w", "studio", load()["agent"])
+    assert marker.read_text() == "3"
+    assert not (directory / "socket").exists()
+
+
+@pytest.mark.parametrize(("version", "compatible"), [(0, False), (1, True), (2, True), (3, False)])
+def test_client_checks_advertised_controller_window(tmp_path, monkeypatch, version, compatible):
+    monkeypatch.setenv("AN_HOME", str(tmp_path))
+    monkeypatch.setattr("an_host.client.call", lambda *args: {
+        "protocol": version, "capabilities": ["wake-authority"], "instance": "fixture"})
+    if compatible:
+        assert callable(connect(str(BINARY), None, "w", "studio", load()["agent"]))
+    else:
+        with pytest.raises(ValueError, match="Unsupported controller protocol.*restart"):
+            connect(str(BINARY), None, "w", "studio", load()["agent"])
+
+
+def test_replaced_controller_requires_reconnect_before_action(tmp_path, monkeypatch):
+    monkeypatch.setenv("AN_HOME", str(tmp_path))
+    workspace, _ = setup_workspace(tmp_path)
+    agent = load()["agent"]
+    strict = {**agent, "plan_review_required": True}
+    original = connect(str(BINARY), None, workspace, "studio", strict)
+    stop(None, workspace, "studio")
+    try:
+        current = connect(str(BINARY), None, workspace, "studio", agent)
+        for action in ("start", "host-agent", "host-stop"):
+            with pytest.raises(ValueError, match="Controller instance changed.*Reconnect"):
+                original(action, None, {"text": "stale request"})
+        with sqlite3.connect(tmp_path / "registry.sqlite3") as db:
+            assert db.execute("SELECT count(*) FROM objects WHERE kind='task'").fetchone()[0] == 0
+        with pytest.raises(ValueError, match="Controller configuration changed"):
+            connect(str(BINARY), None, workspace, "studio", strict)
+        assert current("start", None, {"text": "verified"})["task"]
+    finally:
+        stop(None, workspace, "studio")
+
+
+def test_invalid_restart_preserves_controller_and_stop_ignores_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("AN_HOME", str(tmp_path))
+    workspace, _ = setup_workspace(tmp_path)
+    bad = tmp_path / "bad.toml"
+    bad.write_text("[agent]\npoll_ms = 0\n")
+    cli = [sys.executable, "-m", "an_host", "--workspace", workspace, "--config", str(bad)]
+    request = connect(str(BINARY), None, workspace, "studio", load()["agent"])
+    try:
+        result = subprocess.run([*cli, "restart"], cwd=STUDIO, capture_output=True)
+        assert result.returncode != 0 and b"positive integer" in result.stderr
+        assert request("start", None, {"text": "still running"})["task"]
+        subprocess.run([*cli, "stop"], cwd=STUDIO, check=True)
+        with pytest.raises((FileNotFoundError, ConnectionRefusedError)):
+            request("view", None, {})
+    finally:
+        stop(None, workspace, "studio")
+
+
+@pytest.mark.parametrize("incompatibility", ["protocol", "capability"])
+def test_recovery_uses_client_binary_config_and_registry(tmp_path, monkeypatch, incompatibility):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AN_HOME", ".")
+    workspace, _ = setup_workspace(tmp_path)
+    config = Path("review settings.toml")
+    config.write_text("[agent]\nplan_review_required = true\n")
+    target = (None, workspace, "studio")
+    connect("/usr/bin/false", *target, load()["agent"])
+    try:
+        # Simulate a future client's protocol or capability requirement.
+        with monkeypatch.context() as patch:
+            if incompatibility == "protocol":
+                patch.setattr(protocol, "VERSION", 3)
+            else:
+                patch.setattr(protocol, "WAKE_AUTHORITY", "future-wake")
+            with pytest.raises(ValueError, match="Unsupported controller") as denied:
+                connect(str(BINARY), *target, load(config)["agent"], config)
+        recovery = str(denied.value).split("Restart the controller with ")[1]
+        # Run in a different directory with a different registry default.
+        subprocess.run(recovery, shell=True, cwd=STUDIO, check=True, timeout=10,
+                       env={**os.environ, "AN_HOME": str(tmp_path / "other")})
+        request = connect(str(BINARY), *target, load(config)["agent"], config)
+        task = request("start", None, {"text": "verify upgrade"})["task"]
+        with sqlite3.connect(tmp_path / "registry.sqlite3") as db:
+            row = db.execute("SELECT body FROM objects WHERE kind='task' AND id=?", [task]).fetchone()
+        assert json.loads(row[0])["plan_review_required"] is True
+        assert not (tmp_path / "other").exists()
+    finally:
+        stop(*target)
+
+
+def test_task_recovery_rejects_changed_credential(tmp_path, monkeypatch):
+    monkeypatch.setenv("AN_HOME", str(tmp_path))
+    monkeypatch.setenv("AN_TURN", "original")
+    options = dict(task="task", workspace=None, harness="studio", binary=str(BINARY))
+    recovery = protocol.restart_command(options, tmp_path)
+    monkeypatch.setenv("AN_TURN", "different")
+    result = subprocess.run(recovery, shell=True, capture_output=True, timeout=10)
+    assert result.returncode != 0
+    assert b"Restore the original controller credential" in result.stderr
+    assert not (tmp_path / "controllers").exists()

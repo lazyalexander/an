@@ -3,30 +3,41 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import secrets
 import socketserver
 import sys
 import threading
 
+from . import protocol
 from .controller import controller
 
 
 def serve(directory, options):
+    options = protocol.effective(options)
+    instance = secrets.token_hex(16)
+
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             try:
                 request = json.loads(self.rfile.readline())
-                if request["action"] == "connect":
-                    if request["options"] != options:
-                        raise ValueError("Controller configuration changed; restart the host controller")
-                    result = {}
-                elif request["action"] == "host-stop":
+                action = request["action"]
+                # A v1 controller cannot accidentally dispatch a bound request.
+                if action == "controller-request":
+                    if request.get("instance") != instance:
+                        raise ValueError("Controller instance changed. Reconnect to verify configuration")
+                    action = request["operation"]
+                if action == "connect":
+                    result = protocol.handshake(request, options, instance)
+                elif action == "host-stop":
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
                     result = {}
-                elif request["action"] == "host-agent":
+                elif action == "host-agent":
                     result = mcp[request["task"]]
                 else:
-                    result = dispatch(request["action"], request.get("task"), request["body"])
+                    result = dispatch(action, request.get("task"), request["body"])
                 response = {"result": result}
+            except protocol.IncompatibleController as exc:
+                response = {"error": str(exc), "code": "incompatible_controller"}
             except (ValueError, KeyError, TypeError, OSError) as exc:
                 response = {"error": str(exc)}
             self.wfile.write(json.dumps(response).encode() + b"\n")

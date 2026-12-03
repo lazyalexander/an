@@ -180,7 +180,6 @@ borrowers = [
   "src/graph/plan.rs::consume", # Spend approved revision during submit.
   "src/graph/plan.rs::propose", # Revision and pending state.
   "src/graph/plan.rs::review", # Review and updated plan state.
-  "src/graph/plan.rs::invalidate", # Retire plan and its approval requests.
   "src/intent.rs::decide", # Resolve routes and linked requests.
   "src/intent.rs::approve_plan", # Apply route decisions under the plan owner's transaction.
   "src/permission/flows.rs::gate_inner", # Allocate/consume permission records.

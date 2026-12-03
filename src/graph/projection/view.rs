@@ -515,6 +515,8 @@ mod timeline_tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE objects(kind,id,body,PRIMARY KEY(kind,id))")
             .unwrap();
+        db.execute_batch(include_str!("../../provenance/schema.sql"))
+            .unwrap();
         crate::store::put(&db, "graph_ready", "first", &json!({"authority":"current"})).unwrap();
         let projected = crate::graph::projection::graph(&db, "task", graph, authority, 0).unwrap();
         super::timeline(&projected)

@@ -3797,6 +3797,8 @@ fn legacy_submission_history_follows_instruction_authority() {
         .push(submission.clone());
     graph["revision"] = json!(1);
     f.insert("graph", "task", graph);
+    let mut projected = submission;
+    projected["instruction_ack"] = instruction["cursor"].clone();
     for rotated in [false, true] {
         if rotated {
             f.rotate("next");
@@ -3810,14 +3812,14 @@ fn legacy_submission_history_follows_instruction_authority() {
         let state = f.graph("state", json!({"after":1})).unwrap();
         assert_eq!(
             state["events"].as_array().unwrap().first(),
-            (!rotated).then_some(&submission)
+            (!rotated).then_some(&projected)
         );
         assert_eq!(
             history["event"],
             if rotated {
                 Value::Null
             } else {
-                submission.clone()
+                projected.clone()
             }
         );
     }
@@ -3825,3 +3827,6 @@ fn legacy_submission_history_follows_instruction_authority() {
 
 #[path = "native_core/projection.rs"]
 mod graph_projection;
+
+#[path = "native_core/upgrade.rs"]
+mod upgrade;

@@ -89,7 +89,10 @@ pub(super) fn execute(action: Action) -> Result<()> {
     let mut waiting = Vec::new();
     for (id, node) in state["nodes"].as_object().context("Invalid graph")? {
         let activity = &state["activity"][id];
-        if activity["status"] == "waiting" && node["package"]["declaration"].is_object() {
+        if activity["status"] == "waiting"
+            && activity["id"].is_string()
+            && node["package"]["declaration"].is_object()
+        {
             let d = &node["package"]["declaration"];
             let mut row = json!({"node":id,"request":activity["id"],"title":d["title"],"decision":d["decision"],"response":node["response"],"bindings":activity["bindings"]});
             if let Some(actions) = node.get("actions") {

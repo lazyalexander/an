@@ -1,0 +1,413 @@
+{
+  "objects": [
+    [
+      "admission",
+      "demo",
+      {
+        "manifest": {
+          "schema": "an.spool/v2",
+          "panels": {
+            "verify": {
+              "title": "Verify the release note",
+              "kind": "surface",
+              "bindings": [
+                "note"
+              ],
+              "decision": {
+                "type": "confirm"
+              }
+            }
+          }
+        },
+        "code_revision": "code"
+      }
+    ],
+    [
+      "graph",
+      "task",
+      {
+        "activity": {
+          "later": {
+            "attempt": 1,
+            "id": "c6e9a19de8874599a68b71a3ae4266b7",
+            "status": "queued"
+          },
+          "review": {
+            "attempt": 1,
+            "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+            "bindings": {
+              "note": {
+                "revision": "note-rev",
+                "source": "note"
+              }
+            },
+            "id": "f6f8c113abd044758e128767571f6b58",
+            "requests": {
+              "note": "90d95d5a88b54932b5c7401b7e22b533"
+            },
+            "status": "waiting"
+          },
+          "driver": {
+            "id": "expansion-attempt",
+            "attempt": 1,
+            "status": "done",
+            "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60"
+          }
+        },
+        "events": [
+          {
+            "actor": "user",
+            "cursor": 1,
+            "data": {
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "context": {
+                "events_advanced": null,
+                "received_cursor": 0,
+                "seen_cursor": null
+              },
+              "revision": 0,
+              "seen_revision": 0,
+              "stale": false,
+              "text": "Review the note"
+            },
+            "kind": "instruction",
+            "node": "task",
+            "time_ms": 1796247083366
+          },
+          {
+            "actor": "agent",
+            "cursor": 2,
+            "kind": "submitted",
+            "nodes": [
+              "driver"
+            ],
+            "retry": null,
+            "revision": 1,
+            "supersede": null,
+            "time_ms": 1796247083372
+          },
+          {
+            "kind": "expanded",
+            "cursor": 3,
+            "actor": "host",
+            "node": "driver",
+            "time_ms": 1796247083372,
+            "data": {
+              "attempt": "expansion-attempt",
+              "decision_receipt": null,
+              "nodes": [
+                "review",
+                "later"
+              ]
+            }
+          },
+          {
+            "actor": "host",
+            "cursor": 4,
+            "data": {
+              "attempt": 1,
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "bindings": {
+                "note": {
+                  "revision": "note-rev",
+                  "source": "note"
+                }
+              },
+              "id": "f6f8c113abd044758e128767571f6b58",
+              "requests": {
+                "note": "90d95d5a88b54932b5c7401b7e22b533"
+              },
+              "status": "permission_required"
+            },
+            "kind": "permission_required",
+            "node": "review",
+            "time_ms": 1796247083374
+          },
+          {
+            "actor": "host",
+            "cursor": 5,
+            "data": {
+              "attempt": 1,
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "bindings": {
+                "note": {
+                  "revision": "note-rev",
+                  "source": "note"
+                }
+              },
+              "id": "f6f8c113abd044758e128767571f6b58",
+              "requests": {
+                "note": "90d95d5a88b54932b5c7401b7e22b533"
+              },
+              "status": "waiting"
+            },
+            "kind": "waiting",
+            "node": "review",
+            "time_ms": 1796247083388
+          }
+        ],
+        "nodes": {
+          "later": {
+            "after": [
+              "review"
+            ],
+            "id": "later",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "delivery",
+            "outputs": []
+          },
+          "review": {
+            "id": "review",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "surface",
+            "outputs": [
+              "response"
+            ],
+            "package": {
+              "code_revision": "code",
+              "declaration": {
+                "bindings": [
+                  "note"
+                ],
+                "decision": {
+                  "type": "confirm"
+                },
+                "kind": "surface",
+                "title": "Verify the release note"
+              },
+              "manifest_digest": null
+            },
+            "panel": "verify",
+            "response": {
+              "properties": {
+                "confirmed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "confirmed"
+              ],
+              "type": "object"
+            },
+            "spool": "fixture@demo",
+            "title": "Verify the release note"
+          },
+          "driver": {
+            "id": "driver",
+            "kind": "expand",
+            "inputs": {},
+            "outputs": [
+              "subgraph.json"
+            ],
+            "spool": "fixture@demo"
+          }
+        },
+        "revision": 1,
+        "drivers": {
+          "review": "driver",
+          "later": "driver"
+        }
+      }
+    ],
+    [
+      "graph_ready",
+      "f6f8c113abd044758e128767571f6b58",
+      {
+        "attempt": 1,
+        "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+        "bindings": {
+          "note": {
+            "revision": "note-rev",
+            "source": "note"
+          }
+        },
+        "id": "f6f8c113abd044758e128767571f6b58",
+        "requests": {
+          "note": "90d95d5a88b54932b5c7401b7e22b533"
+        },
+        "status": "waiting"
+      }
+    ],
+    [
+      "graph_submission",
+      "[\"task\", \"submit\"]",
+      {
+        "args": {
+          "base_revision": 0,
+          "idempotency_key": "submit",
+          "nodes": [
+            {
+              "id": "driver",
+              "kind": "expand",
+              "inputs": {},
+              "outputs": [
+                "subgraph.json"
+              ],
+              "spool": "fixture@demo"
+            }
+          ]
+        },
+        "receipt": {
+          "cursor": 2,
+          "revision": 1,
+          "status": "accepted"
+        }
+      }
+    ],
+    [
+      "request",
+      "90d95d5a88b54932b5c7401b7e22b533",
+      {
+        "details": [
+          "f6f8c113abd044758e128767571f6b58",
+          "note-rev"
+        ],
+        "disclosure": null,
+        "id": "90d95d5a88b54932b5c7401b7e22b533",
+        "operation": "preview",
+        "revisions": [
+          "active",
+          "legacy",
+          "legacy"
+        ],
+        "route": {
+          "destination": "studio",
+          "operation": "preview",
+          "origin": "task-input:note",
+          "revision": "note-rev",
+          "source": {
+            "input": "note"
+          }
+        },
+        "scope": [
+          "task-input:note",
+          "note",
+          "studio"
+        ],
+        "scope_key": "72511e390fe22f53b46b08c5d231115bc098277e4a0ef1d5a32fd82018931830",
+        "state": "used",
+        "task": "task",
+        "turn": "active"
+      }
+    ],
+    [
+      "revision",
+      "note-rev",
+      {
+        "note.txt": "b2s="
+      }
+    ],
+    [
+      "task",
+      "task",
+      {
+        "work": {
+          "fixture@demo": "work"
+        },
+        "inputs": {
+          "note": "note-rev"
+        }
+      }
+    ]
+  ],
+  "pv_point": [
+    [
+      "task",
+      1,
+      0,
+      null,
+      "{\"actor\":\"user\",\"cursor\":1,\"data\":{\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"context\":{\"events_advanced\":null,\"received_cursor\":0,\"seen_cursor\":null},\"revision\":0,\"seen_revision\":0,\"stale\":false,\"text\":\"Review the note\"},\"kind\":\"instruction\",\"node\":\"task\",\"time_ms\":1796247083366}"
+    ],
+    [
+      "task",
+      2,
+      1,
+      null,
+      "{\"actor\":\"agent\",\"cursor\":2,\"kind\":\"submitted\",\"nodes\":[\"driver\"],\"retry\":null,\"revision\":1,\"supersede\":null,\"time_ms\":1796247083372}"
+    ],
+    [
+      "task",
+      3,
+      1,
+      null,
+      "{\"actor\":\"host\",\"cursor\":3,\"data\":{\"attempt\":\"expansion-attempt\",\"decision_receipt\":null,\"nodes\":[\"review\",\"later\"]},\"kind\":\"expanded\",\"node\":\"driver\",\"time_ms\":1796247083372}"
+    ],
+    [
+      "task",
+      4,
+      1,
+      null,
+      "{\"actor\":\"host\",\"cursor\":4,\"data\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"note-rev\",\"source\":\"note\"}},\"id\":\"f6f8c113abd044758e128767571f6b58\",\"requests\":{\"note\":\"90d95d5a88b54932b5c7401b7e22b533\"},\"status\":\"permission_required\"},\"kind\":\"permission_required\",\"node\":\"review\",\"time_ms\":1796247083374}"
+    ],
+    [
+      "task",
+      5,
+      1,
+      null,
+      "{\"actor\":\"host\",\"cursor\":5,\"data\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"note-rev\",\"source\":\"note\"}},\"id\":\"f6f8c113abd044758e128767571f6b58\",\"requests\":{\"note\":\"90d95d5a88b54932b5c7401b7e22b533\"},\"status\":\"waiting\"},\"kind\":\"waiting\",\"node\":\"review\",\"time_ms\":1796247083388}"
+    ]
+  ],
+  "pv_node": [
+    [
+      "task",
+      "later",
+      3
+    ],
+    [
+      "task",
+      "review",
+      3
+    ],
+    [
+      "task",
+      "driver",
+      2
+    ]
+  ],
+  "pv_node_history": [
+    [
+      "task",
+      "later",
+      3,
+      "{\"activity\":{\"attempt\":1,\"id\":\"c6e9a19de8874599a68b71a3ae4266b7\",\"status\":\"queued\"},\"driver\":\"driver\",\"node\":{\"after\":[\"review\"],\"id\":\"later\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"delivery\",\"outputs\":[]}}"
+    ],
+    [
+      "task",
+      "review",
+      3,
+      "{\"activity\":{\"attempt\":1,\"id\":\"f6f8c113abd044758e128767571f6b58\",\"status\":\"queued\"},\"driver\":\"driver\",\"node\":{\"id\":\"review\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"surface\",\"outputs\":[\"response\"],\"package\":{\"code_revision\":\"code\",\"declaration\":{\"bindings\":[\"note\"],\"decision\":{\"type\":\"confirm\"},\"kind\":\"surface\",\"title\":\"Verify the release note\"},\"manifest_digest\":null},\"panel\":\"verify\",\"response\":{\"properties\":{\"confirmed\":{\"type\":\"boolean\"}},\"required\":[\"confirmed\"],\"type\":\"object\"},\"spool\":\"fixture@demo\",\"title\":\"Verify the release note\"}}"
+    ],
+    [
+      "task",
+      "review",
+      4,
+      "{\"activity\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"note-rev\",\"source\":\"note\"}},\"id\":\"f6f8c113abd044758e128767571f6b58\",\"requests\":{\"note\":\"90d95d5a88b54932b5c7401b7e22b533\"},\"status\":\"permission_required\"},\"driver\":\"driver\",\"node\":{\"id\":\"review\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"surface\",\"outputs\":[\"response\"],\"package\":{\"code_revision\":\"code\",\"declaration\":{\"bindings\":[\"note\"],\"decision\":{\"type\":\"confirm\"},\"kind\":\"surface\",\"title\":\"Verify the release note\"},\"manifest_digest\":null},\"panel\":\"verify\",\"response\":{\"properties\":{\"confirmed\":{\"type\":\"boolean\"}},\"required\":[\"confirmed\"],\"type\":\"object\"},\"spool\":\"fixture@demo\",\"title\":\"Verify the release note\"}}"
+    ],
+    [
+      "task",
+      "review",
+      5,
+      "{\"activity\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"note-rev\",\"source\":\"note\"}},\"id\":\"f6f8c113abd044758e128767571f6b58\",\"requests\":{\"note\":\"90d95d5a88b54932b5c7401b7e22b533\"},\"status\":\"waiting\"},\"driver\":\"driver\",\"node\":{\"id\":\"review\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"surface\",\"outputs\":[\"response\"],\"package\":{\"code_revision\":\"code\",\"declaration\":{\"bindings\":[\"note\"],\"decision\":{\"type\":\"confirm\"},\"kind\":\"surface\",\"title\":\"Verify the release note\"},\"manifest_digest\":null},\"panel\":\"verify\",\"response\":{\"properties\":{\"confirmed\":{\"type\":\"boolean\"}},\"required\":[\"confirmed\"],\"type\":\"object\"},\"spool\":\"fixture@demo\",\"title\":\"Verify the release note\"}}"
+    ],
+    [
+      "task",
+      "driver",
+      2,
+      "{\"activity\":{\"attempt\":1,\"id\":\"expansion-attempt\",\"status\":\"queued\"},\"driver\":null,\"node\":{\"id\":\"driver\",\"inputs\":{},\"kind\":\"expand\",\"outputs\":[\"subgraph.json\"],\"spool\":\"fixture@demo\"}}"
+    ],
+    [
+      "task",
+      "driver",
+      3,
+      "{\"activity\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"id\":\"expansion-attempt\",\"status\":\"done\"},\"driver\":null,\"node\":{\"id\":\"driver\",\"inputs\":{},\"kind\":\"expand\",\"outputs\":[\"subgraph.json\"],\"spool\":\"fixture@demo\"}}"
+    ]
+  ]
+}

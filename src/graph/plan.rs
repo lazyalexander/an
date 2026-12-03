@@ -4,7 +4,7 @@ use super::*;
 pub(crate) const REQUIRED: &str =
     "Plan review required: use an_plan_propose for a complete static graph";
 
-fn revision_key(task: &str, revision: &Value) -> String {
+pub(super) fn revision_key(task: &str, revision: &Value) -> String {
     canonical(&json!([task, revision]))
 }
 
@@ -380,14 +380,14 @@ fn propose(
         put(db, "plan_state", &key, &state)?;
     }
     let revision = previous + 1;
-    let explicit = args.get("instruction_cursor").is_some();
+    let ack = InstructionAck::supplied(task, field(ctx, "authority")?, graph, args)?;
     let mut plan = json!({"task":task,"plan_id":id,"plan_revision":revision,"previous_plan_revision":previous,
-                "instruction_cursor_explicit":explicit,"base_revision":args["base_revision"],"instruction_cursor":ctx["instruction"]["cursor"],"steps":args["steps"],
+                "instruction_ack":ack,"instruction_cursor_explicit":ack.is_some(),"base_revision":args["base_revision"],"instruction_cursor":ctx["instruction"]["cursor"],"steps":args["steps"],
                 "nodes":args["nodes"],"routes":args["routes"],"normalized_routes":routes,"context":ctx});
     let digest = hash(canonical(&plan).as_bytes());
     plan["digest"] = json!(digest);
     let cursor = graph["events"].as_array().unwrap().len() + 1;
-    let receipt = json!({"plan_id":id,"plan_revision":revision,"digest":digest,"status":"pending","cursor":cursor,"instruction_cursor_explicit":explicit,"instruction_cursor":ctx["instruction"]["cursor"],"previous_plan_revision":previous});
+    let receipt = json!({"plan_id":id,"plan_revision":revision,"digest":digest,"status":"pending","cursor":cursor,"instruction_ack":ack,"instruction_cursor_explicit":ack.is_some(),"instruction_cursor":ctx["instruction"]["cursor"],"previous_plan_revision":previous});
     let mut head = receipt.clone();
     head["authority"] = ctx["authority"].clone();
     event(graph, "agent", "plan_proposed", task, head.clone());
@@ -468,17 +468,27 @@ fn review(
     )
 }
 
-pub(super) fn invalidate(db: &Connection, task: &str, graph: &mut Value) -> Result<()> {
+pub(super) fn invalidate_head(
+    db: &rusqlite::Transaction,
+    task: &str,
+    graph: &mut Value,
+    status: &str,
+) -> Result<()> {
     if matches!(
         graph["plan"]["status"].as_str(),
         Some("approved" | "pending")
     ) {
         let key = revision_key(task, &graph["plan"]["plan_revision"]);
         let mut state = get(db, "plan_state", &key)?;
-        state["status"] = json!("instruction_changed");
+        state["status"] = json!(status);
         graph["plan"]["status"] = state["status"].clone();
         put(db, "plan_state", &key, &state)?;
     }
+    Ok(())
+}
+
+pub(super) fn invalidate(db: &rusqlite::Transaction, task: &str, graph: &mut Value) -> Result<()> {
+    invalidate_head(db, task, graph, "instruction_changed")?;
     for state in graph["activity"]
         .as_object_mut()
         .context("Missing graph activity")?
@@ -706,7 +716,9 @@ mod tests {
                  "inputs":{"value":{"node":"document","port":"response"}}},
             "document":{"id":"document","kind":"surface","outputs":["response","document"],"save":{"node":"x","port":"file"}}},
             "activity":{"x":{"id":"writer","status":"queued"},"document":{"id":"doc","status":"saving"}}});
-        invalidate(&db, "task", &mut graph)?;
+        let tx = db.unchecked_transaction()?;
+        invalidate(&tx, "task", &mut graph)?;
+        tx.commit()?;
         for (dependency, source, origin) in [
             ("x", json!({"input":"note"}), "task-input:note"),
             ("x", json!({"node":"x","port":"file"}), "writer@demo"),
@@ -728,7 +740,14 @@ mod tests {
             completed["activity"]["x"]["status"] = json!("done");
             let tx = db.unchecked_transaction()?;
             assert_eq!(
-                propose(&tx, "task", &record, &mut completed, &args, &json!({}))?["status"],
+                propose(
+                    &tx,
+                    "task",
+                    &record,
+                    &mut completed,
+                    &args,
+                    &json!({"authority":"current"})
+                )?["status"],
                 "pending"
             );
             tx.rollback()?;
@@ -825,7 +844,9 @@ mod tests {
             "started",
             &json!({"task":"task","status":"running","started_at":1}),
         )?;
-        invalidate(&db, "task", &mut graph)?;
+        let tx = db.unchecked_transaction()?;
+        invalidate(&tx, "task", &mut graph)?;
+        tx.commit()?;
         assert_eq!(graph["activity"]["started"]["status"], "running");
         assert_eq!(graph["activity"]["recover"]["status"], "running");
         for node in ["publish", "new"] {

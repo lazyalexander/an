@@ -185,6 +185,9 @@ pub(super) fn advance(
                 && state["authority"]
                     != json!(hash(canonical(&permission::stamp(db, task)?).as_bytes()))
             {
+                if projection::requires_panel_proof(graph, id) {
+                    continue;
+                }
                 state = attempt::next(&state, &evidence::digest(&permission::stamp(db, task)?))?;
             }
             if state["status"] == "cancel_pending" {

@@ -25,24 +25,30 @@ pub(crate) use wire::Event;
 use wire::*;
 
 use visibility::{anchored_event_visible, payload_visible};
-pub(super) use visibility::{delivery_visible, event_at};
+pub(super) use visibility::{delivery_visible, event_at, requires_panel_proof};
 pub(crate) use visibility::{instruction_visible, visible_definitions};
 
 fn definition(
     snapshot: &ProducerSnapshot<'_>,
     row: &Value,
     authority: Option<&str>,
-    owned: bool,
+    declaration: Option<u64>,
 ) -> Result<Definition> {
     if authority.is_none() {
         return Ok(Definition::Identity(read(row)?));
     }
-    let mut stored = wire::stored_edges(row, |reference, decoration| {
-        Ok(owned && snapshot.visible(Endpoint::declared(reference), decoration, u64::MAX)?)
+    let owned = declaration.is_some();
+    let mut stored = wire::stored_edges(row, |reference, decoration, confirmation| {
+        let cursor = if confirmation {
+            declaration.unwrap_or(0)
+        } else {
+            u64::MAX
+        };
+        Ok(owned && snapshot.visible(Endpoint::declared(reference), decoration, cursor)?)
     })?;
     if owned {
         if let Some(actions) = stored.get_mut("actions") {
-            project_actions(snapshot, actions, u64::MAX)?;
+            project_actions(snapshot, actions, declaration.unwrap_or(0))?;
         }
         Ok(Definition::Owned(Box::new(Node::stored(&stored)?)))
     } else {
@@ -278,9 +284,12 @@ pub(crate) fn event(snapshot: &ProducerSnapshot<'_>, row: &Value) -> Result<Opti
             EventData::Bridge(read(data)?)
         }
         Some("decision_recorded" | "versions_registered") => EventData::Provenance(read(data)?),
-        Some("driver_reserved" | "review_instance_reserved" | "proposal_permission_required") => {
-            EventData::Stamp(read(data)?)
-        }
+        Some(
+            "confirmation_requested"
+            | "driver_reserved"
+            | "review_instance_reserved"
+            | "proposal_permission_required",
+        ) => EventData::Stamp(read(data)?),
         Some(
             "queued"
             | "running"
@@ -305,6 +314,7 @@ pub(crate) fn event(snapshot: &ProducerSnapshot<'_>, row: &Value) -> Result<Opti
         _ => return Ok(None),
     };
     Ok(Some(Event {
+        instruction_ack: super::InstructionAck::recorded(task, authority, snapshot.events, row),
         header: read(row)?,
         submission,
         data: row.get("data").map(|v| (!v.is_null()).then_some(payload)),
@@ -347,7 +357,7 @@ pub(crate) struct HistoricalNode {
 pub(crate) fn historical_node(
     snapshot: &ProducerSnapshot<'_>,
     id: &str,
-    owned: bool,
+    declaration: Option<u64>,
     cursor: u64,
 ) -> Result<HistoricalNode> {
     Ok(HistoricalNode {
@@ -355,7 +365,7 @@ pub(crate) fn historical_node(
             snapshot,
             &snapshot.graph["nodes"][id],
             Some(snapshot.authority),
-            owned,
+            declaration,
         )?,
         activity: activity(
             snapshot,
@@ -405,7 +415,7 @@ fn graph_from(
     for (id, node) in row["nodes"].as_object().context("Invalid graph nodes")? {
         nodes.insert(
             id.clone(),
-            definition(snapshot, node, authority, owned.contains(id))?,
+            definition(snapshot, node, authority, owned.get(id).copied())?,
         );
     }
     let mut states = Map::new();

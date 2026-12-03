@@ -12,7 +12,7 @@ from an_host.client import connect
 ASSETS = Path(__file__).parent / "macro" / "graph"
 
 
-def serve(task, binary, port, launch=False, config=None, workspace=None, harness="studio"):
+def serve(task, binary, port, launch=False, config=None, workspace=None, harness="studio", config_path=None):
     config = config or studio_config.load()
     settings = config["graph"]
     # Public, like the page assets: text and timing only, never the session key.
@@ -20,7 +20,7 @@ def serve(task, binary, port, launch=False, config=None, workspace=None, harness
                               "strings": studio_config.strings(config["locale"])["graph"],
                               "settings": {k: settings[k] for k in ("poll_ms", "panel_timeout_ms")},
                               "task": task, "workspace": workspace is not None}).encode()
-    request = connect(binary, task, workspace, harness, config["agent"])
+    request = connect(binary, task, workspace, harness, config["agent"], config_path)
     key = secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
