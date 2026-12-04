@@ -13,6 +13,9 @@ mod instructions;
 pub mod model;
 pub(crate) mod plan;
 mod projection;
+mod reader;
+mod wake_guard;
+pub(crate) use wake_guard::run as guard_wake;
 mod reference;
 pub(crate) use reference::ArtifactRef;
 mod scheduler;
@@ -60,32 +63,17 @@ pub(crate) fn empty() -> Value {
 }
 
 pub fn dispatch(task: &str, op: &str, args: &Value) -> Result<Value> {
+    let after = args["after"].as_u64().unwrap_or(0);
+    match op {
+        "graph_wait" => return reader::read(task, reader::Read::Wait { after }),
+        "graph_state" => return reader::read(task, reader::Read::State { after }),
+        _ => {}
+    }
     let mut db = connect()?;
     let lock = instances::lock(&db, task)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     permission::current(&tx, task)?;
-    let mut graph = find(&tx, "graph", task)?
-        .unwrap_or(json!({"revision":0,"nodes":{},"activity":{},"events":[]}));
-    if matches!(op, "graph_state" | "graph_wait") {
-        tx.commit()?;
-        advance(&mut db, task, &mut graph, &lock)?;
-        // A previous writer may have committed graph_ready before its waiting checkpoint.
-        let pending = surfaces::pending_reconfirmation(&graph);
-        if !pending.is_empty() {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            surfaces::reconfirm(&tx, task, &mut graph, pending)?;
-            tx.commit()?;
-        }
-        let tx = db.transaction()?;
-        let graph = find(&tx, "graph", task)?.unwrap_or_else(empty);
-        let after = args["after"].as_u64().unwrap_or(0);
-        let response = if op == "graph_wait" {
-            projection::wait(&tx, task, &graph, after)
-        } else {
-            projection::state(&tx, task, &graph, after)
-        }?;
-        return Ok(response);
-    }
+    let mut graph = find(&tx, "graph", task)?.unwrap_or_else(empty);
     if op == "graph_say" {
         let receipt = say(&tx, task, &mut graph, args)?;
         tx.commit()?;

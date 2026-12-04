@@ -60,6 +60,160 @@ fn answer(f: &Fixture, row: &Value) -> Result<Value, String> {
     )
 }
 
+async fn legacy_peer(f: &Fixture) -> anyhow::Result<AgentPeer> {
+    use rmcp::{transport::TokioChildProcess, ServiceExt};
+
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_an"));
+    cmd.args(["mcp", "--task", "task"])
+        .env("AN_HOME", &f.root)
+        .env("AN_TURN", "active");
+    Ok(().serve(TokioChildProcess::new(cmd)?).await?)
+}
+
+#[tokio::test]
+async fn v1_reviewed_submission_acknowledges_through_its_explicit_instruction() -> anyhow::Result<()>
+{
+    let f = load_registry(include_str!("fixtures/v1-reviewed-ack.json"));
+    let unread = || {
+        let batch = f.graph("wake-batch", json!({"after":0})).unwrap();
+        batch["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["reason"] == "instruction_received")
+            .map(|item| item["event"]["cursor"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert!(unread().is_empty());
+    let peer = legacy_peer(&f).await?;
+    let wait = json!({"after":0,"timeout_seconds":0});
+    assert_ne!(
+        agent_call(&peer, "an_graph_wait", wait.clone()).await?["reason"],
+        "instruction_received"
+    );
+
+    let original = f.stored("graph", "task");
+    let mut linked = original.clone();
+    let submit = linked["events"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["kind"] == "submitted")
+        .unwrap();
+    submit["decision_receipt"] = json!("private-decision");
+    let events = linked["events"].as_array_mut().unwrap();
+    let after = events.len();
+    events.push(
+        json!({"actor":"user","kind":"intent_decided","cursor":after+1,
+                      "node":"task","data":{"instruction_cursor":2}}),
+    );
+    f.insert("graph", "task", linked);
+    let page = f.graph("wake-batch", json!({"after":after})).unwrap();
+    assert!(page["items"].as_array().unwrap().is_empty());
+    assert!(unread().is_empty());
+    assert_ne!(
+        agent_call(&peer, "an_graph_wait", wait.clone()).await?["reason"],
+        "instruction_received"
+    );
+    assert!(!f
+        .graph("state", json!({}))
+        .unwrap()
+        .to_string()
+        .contains("private-decision"));
+    f.insert("graph", "task", original);
+
+    // An ordinary receipt at the same position covers only instruction 2,
+    // even though this registry currently has plan review enabled.
+    let key = r#"["task", "submit"]"#;
+    let mut receipt = f.stored("graph_submission", key);
+    receipt.as_object_mut().unwrap().remove("plan_reviewed");
+    f.insert("graph_submission", key, receipt);
+    assert_eq!(unread(), [1]);
+    assert_eq!(
+        agent_call(&peer, "an_graph_wait", wait).await?["instruction_cursor"],
+        1
+    );
+    peer.cancel().await?;
+    Ok(())
+}
+
+#[test]
+fn wake_monitor_leaves_recoverable_v1_work_and_registry_untouched() {
+    let f = registry(false);
+    f.db.pragma_update(None, "user_version", 0).unwrap();
+    let graph = f.stored("graph", "task");
+    let rows = || {
+        f.db.query_row(
+            "SELECT group_concat(body) FROM (SELECT body FROM objects ORDER BY kind,id)",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let before = rows();
+    for _ in 0..2 {
+        let monitor = f.graph("wake-monitor", json!({})).unwrap();
+        assert_eq!(monitor["verifiable"], true);
+        assert_eq!(monitor["tip"], graph["events"].as_array().unwrap().len());
+        assert_eq!(monitor["stop_cursor"], 0);
+        assert_eq!(monitor["authority"].as_str().unwrap().len(), 64);
+        assert!(rows() == before, "monitor modified registry objects");
+        assert_eq!(
+            f.db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    f.db.pragma_update(None, "user_version", 2).unwrap();
+    assert_eq!(
+        f.graph("wake-monitor", json!({})).unwrap(),
+        json!({"verifiable":false,"reason":"unsupported_registry"})
+    );
+    f.db.pragma_update(None, "user_version", 0).unwrap();
+    f.graph("wake-batch", json!({})).unwrap();
+    assert_ne!(f.stored("graph", "task")["revision"], graph["revision"]);
+}
+
+#[test]
+fn wake_monitor_checks_future_version_before_config_or_objects() {
+    let f = registry(false);
+    fs::write(f.root.join("config.json"), r#"{"future_setting":true}"#).unwrap();
+    f.db.execute_batch("PRAGMA user_version=99; ALTER TABLE objects RENAME TO future_objects;")
+        .unwrap();
+    assert_eq!(
+        f.graph("wake-monitor", json!({})).unwrap(),
+        json!({"verifiable":false,"reason":"unsupported_registry"})
+    );
+}
+
+#[test]
+fn wake_monitor_reports_ended_credential_without_graph_data() {
+    let f = registry(false);
+    f.insert("turn", "task", Value::Null);
+    assert_eq!(
+        f.graph("wake-monitor", json!({})).unwrap(),
+        json!({"verifiable":false,"reason":"credential_revoked"})
+    );
+}
+
+#[test]
+fn rejected_wake_batch_preserves_legacy_graph() {
+    let f = registry(false);
+    let graph = f.stored("graph", "task");
+    for args in [
+        json!({"limit":0}),
+        json!({"after":-1}),
+        json!({"limit":"1"}),
+    ] {
+        assert!(f.graph("wake-batch", args).is_err());
+        let stored = f.stored("graph", "task");
+        assert_eq!(stored["revision"], graph["revision"]);
+        assert_eq!(stored["events"], graph["events"]);
+    }
+    f.graph("wake-batch", json!({})).unwrap();
+    assert_ne!(f.stored("graph", "task")["revision"], graph["revision"]);
+}
+
 #[test]
 fn previous_reviewed_panel_keeps_cursor_review_and_receipts() {
     let f = registry(true);
@@ -283,17 +437,11 @@ fn first_list_reconciles_a_committed_legacy_panel_before_projecting_it() {
 
 #[tokio::test]
 async fn invalidated_approval_stays_suppressed_after_reproposal() -> anyhow::Result<()> {
-    use rmcp::{transport::TokioChildProcess, ServiceExt};
-
     for approve in [false, true] {
         let f = registry(true);
         // Simulate an older panel without its immutable submission receipt.
         f.db.execute("DELETE FROM objects WHERE kind='graph_submission'", [])?;
-        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_an"));
-        cmd.args(["mcp", "--task", "task"])
-            .env("AN_HOME", &f.root)
-            .env("AN_TURN", "active");
-        let peer = ().serve(TokioChildProcess::new(cmd)?).await?;
+        let peer = legacy_peer(&f).await?;
         let draft = json!({"base_revision":1,"previous_plan_revision":1,"idempotency_key":"followup",
             "steps":[],"nodes":[{"id":"next","kind":"delivery","inputs":{"note":{"input":"note"}},"outputs":[]}],
             "routes":[{"operation":"publish","destination":"task","origin":"task-input:note","source":{"input":"note"}}]});

@@ -1,0 +1,30 @@
+{
+  "task-cursors": {
+    "t": {
+      "active": true,
+      "closed": false,
+      "cursor": 2,
+      "ended": false,
+      "generation": "db0fb2bf5ebc424454c3e11b5ee8bfb43af24a52e561aa49e94143831dc6fd93",
+      "paused": true
+    },
+    "z": {
+      "active": false,
+      "closed": false,
+      "cursor": 0,
+      "ended": true,
+      "generation": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "paused": false
+    }
+  },
+  "state": {
+    "activity": {},
+    "control": "paused",
+    "cursor": 2,
+    "events": [],
+    "model_calls": [],
+    "nodes": {},
+    "revision": 0,
+    "turn_scopes": []
+  }
+}

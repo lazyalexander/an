@@ -61,14 +61,14 @@ def stop(task, workspace, harness):
 
 def connect(binary, task, workspace, harness, agent, config=None):
     home, directory = controller_directory(task, workspace, harness, create=True)
-    options = dict(binary=str(Path(shutil.which(binary) or binary).resolve()), task=task,
+    options = dict(binary=str(Path(shutil.which(binary) or binary).absolute()), task=task,
                    workspace=workspace, harness=harness, agent=agent)
 
     def handshake():
         recovery = "Restart the controller with " + protocol.restart_command(options, home, config)
         try:
             result = call(directory, dict(action="connect", protocol=protocol.VERSION,
-                                          requires=[protocol.WAKE_AUTHORITY], options=options))
+                                          requires=protocol.required_capabilities(), options=options))
         except protocol.IncompatibleController as exc:
             raise ValueError(f"{exc}. {recovery}") from None
         except ValueError as exc:
@@ -81,8 +81,9 @@ def connect(binary, task, workspace, harness, agent, config=None):
         if not isinstance(result, dict) or not protocol.supported(result.get("protocol", 1)):
             raise ValueError(f"Unsupported controller protocol. {recovery}")
         capabilities = result.get("capabilities")
-        if not isinstance(capabilities, list) or protocol.WAKE_AUTHORITY not in capabilities:
-            raise ValueError(f"Controller lacks wake-authority. {recovery}")
+        for required in protocol.required_capabilities():
+            if not isinstance(capabilities, list) or required not in capabilities:
+                raise ValueError(f"Controller lacks {required}. {recovery}")
 
         instance = result.get("instance")
         if not isinstance(instance, str) or not instance:

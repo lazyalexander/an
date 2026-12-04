@@ -43,6 +43,8 @@ def load(override: Path | None = None) -> dict:
 
 
 def validate_agent(agent):
+    if not isinstance(agent["session_dir"], bool):
+        raise ValueError("setting agent.session_dir must be a boolean")
     if not isinstance(agent["plan_review_required"], bool):
         raise ValueError("setting agent.plan_review_required must be a boolean")
     command = agent["command"]

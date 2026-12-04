@@ -6,11 +6,17 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{env, fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
-pub fn root() -> Result<PathBuf> {
-    let path = env::var_os("AN_HOME")
+fn root_path() -> Result<PathBuf> {
+    env::var_os("AN_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|v| PathBuf::from(v).join(".an")))
-        .ok_or_else(|| anyhow!("Expected AN_HOME or HOME"))?;
+        .ok_or_else(|| anyhow!("Expected AN_HOME or HOME"))
+}
+
+pub(crate) const SUPPORTED_REGISTRY_VERSIONS: std::ops::RangeInclusive<i64> = 0..=1;
+
+pub fn root() -> Result<PathBuf> {
+    let path = root_path()?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -30,7 +36,7 @@ pub fn connect() -> Result<Connection> {
     if version != 1 {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!((0..=1).contains(&version), "Unsupported SQLite registry version {version}. Open a backup with the An release that wrote it and migrate through consecutive releases");
+        ensure!(SUPPORTED_REGISTRY_VERSIONS.contains(&version), "Unsupported SQLite registry version {version}. Open a backup with the An release that wrote it and migrate through consecutive releases");
         initialize_schema(&tx)?;
         tx.pragma_update(None, "user_version", 1)?;
         tx.commit()?;
@@ -38,6 +44,18 @@ pub fn connect() -> Result<Connection> {
         initialize_schema(&db)?;
     }
     Ok(db)
+}
+
+/// A monitor must never create, stamp or migrate the registry it observes.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "read-only registry connection factory"
+)]
+pub(crate) fn connect_read_only() -> Result<Connection> {
+    Ok(Connection::open_with_flags(
+        root_path()?.join("registry.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
 }
 
 fn initialize_schema(db: &Connection) -> Result<()> {

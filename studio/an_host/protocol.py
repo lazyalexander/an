@@ -10,6 +10,11 @@ from .settings import load, validate_agent
 
 VERSION = 2
 WAKE_AUTHORITY = "wake-authority"
+SESSION_DIR = "session-dir"
+
+
+def required_capabilities():
+    return [WAKE_AUTHORITY, SESSION_DIR, "wake-claim", "supervised-admission"]
 
 
 def effective(options):
@@ -50,8 +55,8 @@ def handshake(request, options, instance):
     if not supported(version):
         raise IncompatibleController("Unsupported controller protocol")
     required = request.get("requires", [])
-    if not isinstance(required, list) or any(cap != WAKE_AUTHORITY for cap in required):
+    if not isinstance(required, list) or any(cap not in required_capabilities() for cap in required):
         raise IncompatibleController("Unsupported controller capability")
     if effective(request["options"]) != options:
         raise IncompatibleController("Controller configuration changed")
-    return {"protocol": VERSION, "capabilities": [WAKE_AUTHORITY], "instance": instance}
+    return {"protocol": VERSION, "capabilities": required_capabilities(), "instance": instance}

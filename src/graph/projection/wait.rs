@@ -62,40 +62,27 @@ pub(in crate::graph) fn wait(
 ) -> Result<Value> {
     let events = graph["events"].as_array().context("Missing graph events")?;
     let authority = hash(canonical(&permission::stamp(db, task)?).as_bytes());
+    let mut page = actionable::page(
+        db,
+        task,
+        graph,
+        authority.clone(),
+        after,
+        actionable::Subscription::Wait,
+    )?;
     let mut response = Wait {
         revision: read(&graph["revision"])?,
-        cursor: events.len() as u64,
-        latest_instruction_cursor: plan::latest_instruction(graph, &authority)?
-            .and_then(|e| e["cursor"].as_u64()),
+        cursor: page.safe_cursor,
+        latest_instruction_cursor: page.latest,
         reason: Reason::Timeout,
     };
-    if after >= response.cursor {
-        response.reason = settled(db, task, graph, events, &authority)?;
-        return Ok(serde_json::to_value(response)?);
-    }
-    let snapshot = ProducerSnapshot::new(db, task, graph, events, &authority)?;
-    for row in &events[after as usize..] {
-        let cursor = read(&row["cursor"])?;
-        if row["kind"] == "plan_approved"
-            && find(
-                db,
-                "plan_state",
-                &plan::revision_key(task, &row["data"]["plan_revision"]),
-            )?
-            .is_some_and(|state| state["status"] == "graph_changed")
-        {
-            continue;
-        }
-        if !matches!(
-            row["kind"].as_str(),
-            Some("instruction" | "review_feedback" | "plan_approved")
-        ) && !delivery_visible(db, task, row, &authority)?
-        {
-            continue;
-        }
-        let Some(event) = event(&snapshot, row)? else {
-            continue;
-        };
+    if let Some(item) = page.items.pop() {
+        let event = item.event;
+        let cursor = event
+            .header
+            .cursor
+            .flatten()
+            .context("Missing event cursor")?;
         response.reason = match event.data.flatten() {
             Some(EventData::Instruction(i)) => Reason::InstructionReceived {
                 instruction_cursor: cursor,
@@ -121,13 +108,13 @@ pub(in crate::graph) fn wait(
                     action: r.action.flatten(),
                     feedback: r.feedback.flatten(),
                 };
-                if row["kind"] == "plan_approved" {
+                if matches!(item.reason, actionable::Trigger::PlanApproved) {
                     Reason::PlanApproved(wake)
                 } else {
                     Reason::ReviewFeedback(wake)
                 }
             }
-            _ => continue,
+            _ => anyhow::bail!("Invalid actionable wait event"),
         };
         response.cursor = cursor;
         return Ok(serde_json::to_value(response)?);

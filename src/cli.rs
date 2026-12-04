@@ -151,6 +151,14 @@ enum Core {
         id: String,
         fd: i32,
     },
+    #[command(name = "_wake-guard", hide = true)]
+    WakeGuard {
+        #[command(flatten)]
+        target: Task,
+        timeout_s: u64,
+        lease_fd: i32,
+        admission_ms: u64,
+    },
     #[command(name = "_worker", hide = true)]
     Worker {
         id: String,
@@ -172,7 +180,13 @@ pub(crate) fn run() -> Result<()> {
     );
     match op.as_str() {
         "runner-capabilities" => {
-            display(json!(["instruction_ack"]));
+            display(json!([
+                "instruction_ack",
+                "wake_batch",
+                "wake_monitor",
+                "wake_claim_v2",
+                "summary"
+            ]));
             return Ok(());
         }
         "task-cursors" => {
@@ -193,6 +207,12 @@ pub(crate) fn run() -> Result<()> {
         _ => {}
     }
     match Cli::parse().command {
+        Core::WakeGuard {
+            target,
+            timeout_s,
+            lease_fd,
+            admission_ms,
+        } => graph::guard_wake(&target.task, timeout_s, lease_fd, admission_ms),
         Core::ModelWorker { id, fd } => graph::model::worker(&id, fd),
         Core::Worker { id, fd } => instances::worker(&id, fd),
         Core::Check { path } => {

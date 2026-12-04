@@ -9,7 +9,7 @@ class Commands:
     def __init__(self, binary):
         self.binary = binary
 
-    def __call__(self, command, body, turn=None):
+    def __call__(self, command, body, turn=None, *, timeout=None):
         env = {**os.environ, "AN_TURN": turn} if turn is not None else None
         proc = subprocess.run(
             [self.binary, *command],
@@ -18,6 +18,7 @@ class Commands:
             capture_output=True,
             check=False,
             env=env,
+            timeout=timeout,
         )
         if proc.returncode:
             raise ValueError(proc.stderr.strip() or "An command failed")

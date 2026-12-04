@@ -27,7 +27,7 @@ def setup_workspace(tmp_path):
     workspace = json.loads(subprocess.check_output(
         [BINARY, "workspace", "create", "--spool", "demo"]))["workspace"]
     config = tmp_path / "runner.toml"
-    config.write_text("[agent]\npoll_ms = 1000\ncommand = " +
+    config.write_text("[agent]\npoll_ms = 1000\nsession_dir = true\ncommand = " +
                       json.dumps([sys.executable, str(STUDIO / "tests/fake_agent.py")]))
     return workspace, config
 
@@ -195,7 +195,8 @@ def test_host_restores_task_and_keeps_runner_cursor(tmp_path, monkeypatch):
         assert request("view", task, {})["authorized"]
         request("instruct", task, {"text": "second", "revision": 0})
         wait_for_reply(request, task, "second")
-    wakes = (tmp_path / "agents" / task / "wakes").read_text().splitlines()
+    log, = (tmp_path / "agents" / task).glob("*/wakes")
+    wakes = log.read_text().splitlines()
     assert len(wakes) == 2
 
 
@@ -336,9 +337,8 @@ def test_agent_token_and_rotation(tmp_path, monkeypatch):
             stale.close()
 
 
-def test_disabled_agent_renders_waiting_for_connection(tmp_path, monkeypatch):
+def test_disabled_agent_renders_waiting_for_connection(tmp_path, monkeypatch, render_agent_state):
     from an_host.controller import controller
-    from orchestrator.config import strings
 
     monkeypatch.setenv("AN_HOME", str(tmp_path))
     workspace, _ = setup_workspace(tmp_path)
@@ -346,24 +346,7 @@ def test_disabled_agent_renders_waiting_for_connection(tmp_path, monkeypatch):
     with controller(tmp_path / "scope", options) as (request, _):
         task = request("start", None, {"text": "wait for agent"})["task"]
         view = request("view", task, {})
-    graph_dir = STUDIO / "orchestrator/macro/graph"
-    assert 'id="agent-state"' in (graph_dir / "index.html").read_text()
-    # Execute the page's renderControls against its actual controller response.
-    script = """
-const fs = require("node:fs"), vm = require("node:vm");
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const elements = {};
-const context = {document: {
-    getElementById: id => elements[id] ??= {replaceChildren() {}},
-    createElement: () => ({})
-}, location: {hash: ""}, sessionStorage: {getItem() {}}, fetch: () => new Promise(() => {}), input};
-vm.runInNewContext(fs.readFileSync("graph.js", "utf8") +
-    "\\nview = input.view; strings = input.strings; renderControls();", context);
-process.stdout.write(elements["agent-state"].textContent);
-"""
-    output = subprocess.check_output(["node", "-e", script], cwd=graph_dir, text=True,
-                                     input=json.dumps({"view": view, "strings": strings(load()["locale"])["graph"]}))
-    assert output == "等待 Agent 连接"
+    assert render_agent_state(view) == "等待 Agent 连接"
 
 
 def test_evidence_request_label_includes_selected_delivery_and_public_source():
@@ -397,7 +380,7 @@ def test_future_registry_rejected_before_start(tmp_path, monkeypatch):
 def test_client_checks_advertised_controller_window(tmp_path, monkeypatch, version, compatible):
     monkeypatch.setenv("AN_HOME", str(tmp_path))
     monkeypatch.setattr("an_host.client.call", lambda *args: {
-        "protocol": version, "capabilities": ["wake-authority"], "instance": "fixture"})
+        "protocol": version, "capabilities": protocol.required_capabilities(), "instance": "fixture"})
     if compatible:
         assert callable(connect(str(BINARY), None, "w", "studio", load()["agent"]))
     else:
@@ -486,3 +469,16 @@ def test_task_recovery_rejects_changed_credential(tmp_path, monkeypatch):
     assert result.returncode != 0
     assert b"Restore the original controller credential" in result.stderr
     assert not (tmp_path / "controllers").exists()
+
+
+@pytest.mark.parametrize("capabilities,missing", [
+    (["wake-authority"], "session-dir"),
+    (["wake-authority", "session-dir"], "wake-claim"),
+    (["wake-authority", "session-dir", "wake-claim"], "supervised-admission"),
+])
+def test_client_requires_wake_capabilities(tmp_path, monkeypatch, capabilities, missing):
+    monkeypatch.setenv("AN_HOME", str(tmp_path))
+    monkeypatch.setattr("an_host.client.call", lambda *args: {
+        "protocol": 2, "capabilities": capabilities, "instance": "older-controller"})
+    with pytest.raises(ValueError, match=f"lacks {missing}.*restart"):
+        connect(str(BINARY), None, "w", "studio", load()["agent"])

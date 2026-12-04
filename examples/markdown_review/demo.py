@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--intent", action="store_true")
     parser.add_argument("--port", type=int, default=0)
     options = parser.parse_args()
-    binary = str(options.an.resolve())
+    binary = str(options.an.absolute())
     env = dict(os.environ)
 
     def command(*args, body=None):

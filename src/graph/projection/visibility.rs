@@ -130,7 +130,7 @@ pub(crate) fn visible_definitions(
 
 /// Phase-one admissions consumed the approved immutable revision and recorded
 /// its submission key in the same transaction as the graph and receipt.
-fn reviewed_commit_owned(
+pub(super) fn reviewed_commit_owned(
     db: &Connection,
     task: &str,
     event: &Value,
@@ -154,6 +154,7 @@ fn reviewed_commit_owned(
         || row["plan_reviewed"] != true
         || row["receipt"]["status"] != "accepted"
         || row["receipt"]["revision"] != event["revision"]
+        || args["instruction_cursor"] != event["instruction_cursor"]
     {
         return Ok(false);
     }

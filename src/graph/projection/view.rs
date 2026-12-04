@@ -23,15 +23,26 @@ struct TaskView<'a> {
     authorized: bool,
     timeline: Vec<TimelineRow>,
     control: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<Vec<PendingRequest>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deliveries: Option<Value>,
 }
 
-pub(in crate::graph) fn task(db: &Connection, task: &str, t: &Value, row: Value) -> Result<Value> {
+pub(in crate::graph) fn task(
+    db: &Connection,
+    task: &str,
+    t: &Value,
+    row: Value,
+    summary: bool,
+) -> Result<Value> {
     let authorized = permission::current(db, task).is_ok();
-    let authority = if authorized {
-        Some(hash(canonical(&permission::stamp(db, task)?).as_bytes()))
-    } else {
-        None
-    };
+    let stamp = authorized
+        .then(|| permission::stamp(db, task))
+        .transpose()?;
+    let authority = stamp
+        .as_ref()
+        .map(|stamp| hash(canonical(stamp).as_bytes()));
     let events = row["events"].as_array().map_or(&[][..], Vec::as_slice);
     let snapshot = ProducerSnapshot::new(
         db,
@@ -41,14 +52,26 @@ pub(in crate::graph) fn task(db: &Connection, task: &str, t: &Value, row: Value)
         authority.as_deref().unwrap_or_default(),
     )?;
     let graph = super::graph_from(&snapshot, authority.as_deref(), 0)?;
-    let intent = if authorized {
-        read(&super::project_routes(&snapshot, &intent::show(db, task)?)?)?
+    let card = authorized.then(|| intent::show(db, task)).transpose()?;
+    let intent = match &card {
+        Some(card) => read(&super::project_routes(&snapshot, card)?)?,
+        None => None,
+    };
+    let permissions = if summary {
+        Some(match (&stamp, &card) {
+            (Some(stamp), Some(card)) => pending_requests(&snapshot, stamp, card)?,
+            _ => Vec::new(),
+        })
     } else {
         None
     };
     let timeline = timeline(&graph);
     let view = TaskView {
         intent,
+        permissions,
+        deliveries: summary
+            .then(|| crate::graph::deliveries::list(db, task, t))
+            .transpose()?,
         task,
         revision: graph.revision,
         nodes: graph.nodes,
@@ -88,12 +111,22 @@ enum EvidenceType {
 }
 
 pub(in crate::graph) fn requests(db: &Connection, task: &str, graph: &Value) -> Result<Value> {
-    let mut pending = vec![];
     let card = intent::show(db, task)?;
     let stamp = permission::stamp(db, task)?;
     let authority = hash(canonical(&stamp).as_bytes());
     let events = graph["events"].as_array().map_or(&[][..], Vec::as_slice);
     let snapshot = ProducerSnapshot::new(db, task, graph, events, &authority)?;
+    let pending = pending_requests(&snapshot, &stamp, &card)?;
+    Ok(serde_json::to_value(pending)?)
+}
+
+fn pending_requests(
+    snapshot: &ProducerSnapshot<'_>,
+    stamp: &Value,
+    card: &Value,
+) -> Result<Vec<PendingRequest>> {
+    let (db, task, graph) = (snapshot.db, snapshot.task, snapshot.graph);
+    let mut pending = vec![];
     for (node, state) in graph["activity"].as_object().into_iter().flatten() {
         for (port, key) in state["requests"]
             .as_object()
@@ -105,10 +138,9 @@ pub(in crate::graph) fn requests(db: &Connection, task: &str, graph: &Value) -> 
             let Some(r) = find(db, "request", id)? else {
                 continue;
             };
-            if r["task"] == task && r["state"] == "pending" && r["revisions"] == stamp {
-                let mut entry = request(&snapshot, node, port, &r, id)?;
-                if card["status"] == "pending" && intent::route_index(&card, &r["route"]).is_some()
-                {
+            if r["task"] == task && r["state"] == "pending" && r["revisions"] == *stamp {
+                let mut entry = request(snapshot, node, port, &r, id)?;
+                if card["status"] == "pending" && intent::route_index(card, &r["route"]).is_some() {
                     entry.intent = read(&card["id"])?;
                 }
                 pending.push(PendingRequest::Activity(Box::new(entry)));
@@ -118,7 +150,7 @@ pub(in crate::graph) fn requests(db: &Connection, task: &str, graph: &Value) -> 
     let mut stmt=db.prepare("SELECT r.body FROM objects e JOIN objects r ON r.kind='request' AND r.id=json_extract(e.body,'$') WHERE e.kind='graph_evidence_request' AND json_extract(r.body,'$.task')=? AND json_extract(r.body,'$.state')='pending'")?;
     for row in stmt.query_map([task], |row| row.get::<_, String>(0))? {
         let r: Value = serde_json::from_str(&row?)?;
-        if r["revisions"] == stamp {
+        if r["revisions"] == *stamp {
             pending.push(PendingRequest::Evidence {
                 id: read(&r["id"])?,
                 operation: read(&r["operation"])?,
@@ -128,7 +160,7 @@ pub(in crate::graph) fn requests(db: &Connection, task: &str, graph: &Value) -> 
             });
         }
     }
-    Ok(serde_json::to_value(pending)?)
+    Ok(pending)
 }
 
 // Requests predating the public label still identify the frozen execution.

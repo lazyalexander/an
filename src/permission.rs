@@ -38,10 +38,17 @@ pub fn current(db: &Connection, task: &str) -> Result<String> {
     bail!("Active host turn required")
 }
 
+pub(crate) fn controller_active(db: &Connection, task: &str) -> Result<bool> {
+    let secret = env::var("AN_TURN").unwrap_or_default();
+    ensure!(!secret.is_empty(), "Active controller credential required");
+    let turn = get(db, "turn", task)?;
+    ensure!(turn.is_string() || turn.is_null(), "Invalid turn record");
+    Ok(turn.is_string() && host_valid(db, task, &secret)?)
+}
+
 pub(crate) fn controller(db: &Connection, task: &str) -> Result<()> {
     ensure!(
-        get(db, "turn", task)?.is_string()
-            && host_valid(db, task, &env::var("AN_TURN").unwrap_or_default())?,
+        controller_active(db, task)?,
         "Active controller credential required"
     );
     Ok(())

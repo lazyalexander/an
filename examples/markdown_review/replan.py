@@ -40,7 +40,10 @@ def drive(job, env):
     def graph(action, **data):
         return cli("graph", "--task", task, action, body=data)
 
-    agent = Session(job, AN, task, env)
+    grant = cli("permission", "delegate", "--task", task)
+    session_dir = job / "sessions" / task / grant["authority"]
+    session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    agent = Session(session_dir, AN, task, {**env, "AN_AGENT_TOKEN": grant["agent_token"]})
     position = job / "cursor.json"
     cursor = json.loads(position.read_text()) if position.exists() else 0
     if not graph("state")["revision"]:
@@ -240,7 +243,8 @@ def main():
                 if proc and proc.poll() is None:
                     proc.terminate()
                     proc.wait()
-            (job / "codex/auth.json").unlink(missing_ok=True)
+            for link in (job / "sessions" / task).glob("*/codex/auth.json"):
+                link.unlink()
             for i in cli("state", "--task", task)["instances"]:
                 if i["status"] != "unloaded":
                     cli("unload", "--task", task, "--instance", i["id"])

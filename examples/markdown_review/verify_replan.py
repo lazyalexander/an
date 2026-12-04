@@ -18,7 +18,8 @@ def check(graph, state, routes, handled, mode, fixtures, job):
         and state["model_calls"][0]["state"] == "completed"
     )
     disconnect = json.loads((job / "disconnect.json").read_text())
-    assert disconnect["thread"] == (job / "thread").read_text()
+    state_task = json.loads((job / "task.json").read_text())[0]
+    assert disconnect["thread"] == (job / "sessions" / state_task / state["authority"] / "thread").read_text()
     assert disconnect["calls"] == [state["model_calls"][0]["attempt"]]
     assert (
         any(e["kind"] == "superseded" for e in state["events"])

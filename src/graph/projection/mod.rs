@@ -1,5 +1,6 @@
 //! The graph wire boundary. The caller supplies one read transaction for the
 //! checkpoint, producer proofs and current permission stamp.
+mod actionable;
 mod directory;
 mod pages;
 mod producer;
@@ -7,6 +8,7 @@ use producer::Endpoint;
 pub(crate) use producer::ProducerSnapshot;
 mod view;
 mod wait;
+pub(super) use actionable::{stop_cursor, wake_batch, Monitor};
 pub(super) use directory::sources;
 pub(super) use pages::page;
 pub(super) use view::{requests, task};
@@ -452,14 +454,9 @@ pub(super) fn state(db: &Connection, task: &str, row: &Value, after: u64) -> Res
     let authority = hash(canonical(&permission::stamp(db, task)?).as_bytes());
     let history = row["events"].as_array().context("Missing graph events")?;
     let snapshot = ProducerSnapshot::new(db, task, row, history, &authority)?;
-    let stop_cursor = permission::controller(db, task).is_ok().then(|| {
-        history
-            .iter()
-            .rev()
-            .find(|e| e["kind"] == "stopped" && e["actor"] == "user")
-            .and_then(|e| e["cursor"].as_u64())
-            .unwrap_or(0)
-    });
+    let stop_cursor = permission::controller(db, task)
+        .is_ok()
+        .then(|| actionable::stop_cursor(history));
     let plan = if let Some(head) = row.get("plan").filter(|v| v.is_object()) {
         Some(if plan::visible_revision(db, task, head, &authority)? {
             read(head)?

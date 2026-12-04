@@ -7,7 +7,7 @@ from pathlib import Path
 import tomllib
 
 from .commands import Commands
-from .runner import Runner, signal_wake
+from .runner import Runner
 from .task_registry import TaskRegistry
 from .task_view import task_view
 
@@ -36,21 +36,12 @@ def controller(directory, options):
     )
     registry.restore(options["task"])
 
-    def retire(key):
-        if not registry.retire(key):
-            return
-        with runner.guard:
-            proc = runner.procs.get(key)
-            if proc and proc.poll() is None:
-                signal_wake(proc)
-            runner.status_by_task.pop(key, None)
-
     runner = Runner(
         an.binary,
         options["agent"],
         registry.turns,
         registry.mcp,
-        retire=retire,
+        retire=registry.retire,
         refresh=lambda key: registry.delegate(key, registry.turns[key]),
     )
 
@@ -68,7 +59,7 @@ def controller(directory, options):
                 return an(["graph", "--task", current, name], args, "")
 
             if action == "view":
-                return task_view(read, {"state": "off"})
+                return task_view(read, {"state": "off"}, runner.capabilities)
             return read(action, body)
         if current not in registry.turns:
             raise ValueError("Unknown task")
@@ -78,7 +69,7 @@ def controller(directory, options):
             return an(["graph", "--task", current, name], args, turn)
 
         if action == "view":
-            return task_view(graph, runner.status(current))
+            return task_view(graph, runner.status(current), runner.capabilities)
         if action in ACTIONS["plan_actions"]:
             return plan_command(an, action, current, body, turn)
         if action == "intent-decide":

@@ -60,7 +60,7 @@ negative_fixture = "tests/fixtures/grant-direct-store.rs"
 # computed format strings/field names and dynamic SQL are outside the scan.
 sources = [
   "src/graph/projection/visibility.rs::event_at", # Retrieve event at an exact cursor for the visibility check.
-  "src/graph/projection/view.rs::requests", # Current graph and evidence requests.
+  "src/graph/projection/view.rs::pending_requests", # Current graph and evidence requests.
   "src/graph/projection/pages.rs::page", # Conversation and plan-event pages.
   "src/graph/evidence.rs::publication_authority", # Recover a delivery's producer.
   "src/graph/evidence.rs::ready", # Ready checkpoint with publication authority.
@@ -135,6 +135,7 @@ negative_fixture = "tests/fixtures/graph-private-response.rs"
 # also writes on its argument. A locally owned transaction stays at its owner.
 sources = [
   "src/graph/projection/view.rs::timeline_tests::timeline", # Historical ready marker.
+  "src/graph/reader.rs::read", # Commit legacy panel reconfirmation after scheduler advance.
   "src/graph.rs::dispatch", # Submission + idempotency, and say + message receipt.
   "src/graph/host.rs::host", # Commits instruct/control/finish after borrowed writes.
   "src/graph/plan.rs::execute", # Plan state and replay record.

@@ -1,3 +1,4 @@
+use super::reader::{read, Read};
 use super::{control, deliveries, dispatch, projection, sources, surfaces, wake};
 use crate::{
     instances,
@@ -10,6 +11,9 @@ use serde_json::{json, Value};
 pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
     match action {
         "submit" => return dispatch(task, "graph_submit", args),
+        "summary" => return read(task, Read::Summary),
+        "wake-monitor" => return super::reader::monitor(task),
+        "wake-batch" => return read(task, Read::wake_batch(args)?),
         "state" => return dispatch(task, "graph_state", args),
         "say" => return dispatch(task, "graph_say", args),
         _ => {}
@@ -36,7 +40,7 @@ pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
         tx
     };
     match action {
-        "view" => projection::task(&tx, task, &t, graph),
+        "view" => projection::task(&tx, task, &t, graph, false),
         "deliveries" => deliveries::list(&tx, task, &t),
         "requests" => projection::requests(&tx, task, &graph),
         "sources" | "evidence" => sources::read(tx, task, &t, graph, action, args),

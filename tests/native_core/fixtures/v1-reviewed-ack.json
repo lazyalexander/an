@@ -1,0 +1,545 @@
+{
+  "objects": [
+    [
+      "graph",
+      "task",
+      {
+        "activity": {
+          "publish": {
+            "attempt": 1,
+            "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+            "bindings": {
+              "note": {
+                "revision": "revision",
+                "source": "note"
+              }
+            },
+            "id": "2f0e7e5c79bb4f189c8ac97e837da7e2",
+            "requests": {
+              "note": "bc8cfce0cd4c4c318b5ffdef896c7007"
+            },
+            "status": "permission_required"
+          }
+        },
+        "events": [
+          {
+            "actor": "user",
+            "cursor": 1,
+            "data": {
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "context": {
+                "events_advanced": null,
+                "received_cursor": 0,
+                "seen_cursor": null
+              },
+              "revision": 0,
+              "seen_revision": 0,
+              "stale": false,
+              "text": "first"
+            },
+            "kind": "instruction",
+            "node": "task",
+            "time_ms": 1796293701936
+          },
+          {
+            "actor": "user",
+            "cursor": 2,
+            "data": {
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "context": {
+                "events_advanced": null,
+                "received_cursor": 1,
+                "seen_cursor": null
+              },
+              "revision": 0,
+              "seen_revision": 0,
+              "stale": false,
+              "text": "second"
+            },
+            "kind": "instruction",
+            "node": "task",
+            "time_ms": 1796293701942
+          },
+          {
+            "actor": "agent",
+            "cursor": 3,
+            "data": {
+              "cursor": 3,
+              "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+              "plan_id": "f52f593d2f514059a8530735ebcdd092",
+              "plan_revision": 1,
+              "status": "pending"
+            },
+            "kind": "plan_proposed",
+            "node": "task",
+            "time_ms": 1796293701956
+          },
+          {
+            "actor": "user",
+            "cursor": 4,
+            "data": {
+              "action": "run",
+              "controller": "controller:task",
+              "cursor": 4,
+              "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+              "feedback": "",
+              "idempotency_key": "run",
+              "plan_id": "f52f593d2f514059a8530735ebcdd092",
+              "plan_revision": 1,
+              "review_id": "56a37fdc1fd04949a644c371ca9b2f16",
+              "stage": "plan",
+              "task": "task",
+              "time_ms": 1796293701965
+            },
+            "kind": "plan_approved",
+            "node": "task",
+            "time_ms": 1796293701965
+          },
+          {
+            "actor": "agent",
+            "cursor": 5,
+            "instruction_cursor": 2,
+            "kind": "submitted",
+            "nodes": [
+              "publish"
+            ],
+            "retry": null,
+            "revision": 1,
+            "supersede": null,
+            "time_ms": 1796293701972
+          },
+          {
+            "actor": "host",
+            "cursor": 6,
+            "data": {
+              "attempt": 1,
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "bindings": {
+                "note": {
+                  "revision": "revision",
+                  "source": "note"
+                }
+              },
+              "id": "2f0e7e5c79bb4f189c8ac97e837da7e2",
+              "requests": {
+                "note": "bc8cfce0cd4c4c318b5ffdef896c7007"
+              },
+              "status": "permission_required"
+            },
+            "kind": "permission_required",
+            "node": "publish",
+            "time_ms": 1796293701974
+          }
+        ],
+        "nodes": {
+          "publish": {
+            "id": "publish",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "delivery",
+            "outputs": []
+          }
+        },
+        "plan": {
+          "cursor": 3,
+          "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+          "plan_id": "f52f593d2f514059a8530735ebcdd092",
+          "plan_revision": 1,
+          "status": "consumed"
+        },
+        "revision": 1
+      }
+    ],
+    [
+      "graph_submission",
+      "[\"task\", \"submit\"]",
+      {
+        "args": {
+          "base_revision": 0,
+          "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+          "idempotency_key": "submit",
+          "instruction_cursor": 2,
+          "nodes": [
+            {
+              "id": "publish",
+              "inputs": {
+                "note": {
+                  "input": "note"
+                }
+              },
+              "kind": "delivery",
+              "outputs": []
+            }
+          ],
+          "plan_id": "f52f593d2f514059a8530735ebcdd092",
+          "plan_revision": 1
+        },
+        "plan_reviewed": true,
+        "receipt": {
+          "cursor": 5,
+          "revision": 1,
+          "status": "accepted"
+        }
+      }
+    ],
+    [
+      "intent",
+      "task",
+      {
+        "decisions": [
+          "ask"
+        ],
+        "id": "1d883a3e6c0345c3bf0c2da0743f4112",
+        "instruction_cursor": 0,
+        "model": null,
+        "previous": [],
+        "routes": [
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "revision": "revision",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "stamp": [
+          "active",
+          "legacy",
+          "legacy"
+        ],
+        "status": "decided",
+        "task": "task",
+        "turn_scope": true
+      }
+    ],
+    [
+      "intent_history",
+      "1d883a3e6c0345c3bf0c2da0743f4112",
+      {
+        "decisions": [
+          "ask"
+        ],
+        "id": "1d883a3e6c0345c3bf0c2da0743f4112",
+        "instruction_cursor": 0,
+        "model": null,
+        "routes": [
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "revision": "revision",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "stamp": [
+          "active",
+          "legacy",
+          "legacy"
+        ],
+        "status": "decided",
+        "task": "task",
+        "turn_scope": true
+      }
+    ],
+    [
+      "plan_idempotency",
+      "[\"task\", \"plan_propose\", \"draft\"]",
+      {
+        "args": {
+          "base_revision": 0,
+          "idempotency_key": "draft",
+          "instruction_cursor": 2,
+          "nodes": [
+            {
+              "id": "publish",
+              "inputs": {
+                "note": {
+                  "input": "note"
+                }
+              },
+              "kind": "delivery",
+              "outputs": []
+            }
+          ],
+          "previous_plan_revision": 0,
+          "routes": [
+            {
+              "destination": "task",
+              "operation": "publish",
+              "origin": "task-input:note",
+              "source": {
+                "input": "note"
+              }
+            }
+          ],
+          "steps": []
+        },
+        "receipt": {
+          "cursor": 3,
+          "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+          "plan_id": "f52f593d2f514059a8530735ebcdd092",
+          "plan_revision": 1,
+          "status": "pending"
+        }
+      }
+    ],
+    [
+      "plan_idempotency",
+      "[\"task\", \"review\", \"run\"]",
+      {
+        "args": {
+          "action": "run",
+          "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+          "idempotency_key": "run",
+          "plan_id": "f52f593d2f514059a8530735ebcdd092",
+          "plan_revision": 1
+        },
+        "receipt": {
+          "cursor": 4,
+          "plan_revision": 1,
+          "review_id": "56a37fdc1fd04949a644c371ca9b2f16",
+          "status": "approved"
+        }
+      }
+    ],
+    [
+      "plan_review",
+      "56a37fdc1fd04949a644c371ca9b2f16",
+      {
+        "action": "run",
+        "controller": "controller:task",
+        "cursor": 4,
+        "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+        "feedback": "",
+        "idempotency_key": "run",
+        "plan_id": "f52f593d2f514059a8530735ebcdd092",
+        "plan_revision": 1,
+        "review_id": "56a37fdc1fd04949a644c371ca9b2f16",
+        "stage": "plan",
+        "task": "task",
+        "time_ms": 1796293701965
+      }
+    ],
+    [
+      "plan_revision",
+      "[\"task\", 1]",
+      {
+        "base_revision": 0,
+        "context": {
+          "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+          "base_revision": 0,
+          "catalog_digest": "805743fe14cacdcf9abf3565fc11e652dc810221a666668406138ec095034823",
+          "instruction": {
+            "actor": "user",
+            "cursor": 2,
+            "data": {
+              "authority": "892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60",
+              "context": {
+                "events_advanced": null,
+                "received_cursor": 1,
+                "seen_cursor": null
+              },
+              "revision": 0,
+              "seen_revision": 0,
+              "stale": false,
+              "text": "second"
+            },
+            "kind": "instruction",
+            "node": "task",
+            "time_ms": 1796293701942
+          }
+        },
+        "cursor": 3,
+        "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+        "instruction_cursor": 2,
+        "nodes": [
+          {
+            "id": "publish",
+            "inputs": {
+              "note": {
+                "input": "note"
+              }
+            },
+            "kind": "delivery",
+            "outputs": []
+          }
+        ],
+        "normalized_routes": [
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "revision": "revision",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "plan_id": "f52f593d2f514059a8530735ebcdd092",
+        "plan_revision": 1,
+        "previous_plan_revision": 0,
+        "routes": [
+          {
+            "destination": "task",
+            "operation": "publish",
+            "origin": "task-input:note",
+            "source": {
+              "input": "note"
+            }
+          }
+        ],
+        "steps": [],
+        "task": "task"
+      }
+    ],
+    [
+      "plan_state",
+      "[\"task\", 1]",
+      {
+        "graph_revision": 1,
+        "review": {
+          "action": "run",
+          "controller": "controller:task",
+          "cursor": 4,
+          "digest": "0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e",
+          "feedback": "",
+          "idempotency_key": "run",
+          "plan_id": "f52f593d2f514059a8530735ebcdd092",
+          "plan_revision": 1,
+          "review_id": "56a37fdc1fd04949a644c371ca9b2f16",
+          "stage": "plan",
+          "task": "task",
+          "time_ms": 1796293701965
+        },
+        "status": "consumed",
+        "submission_key": "submit"
+      }
+    ],
+    [
+      "request",
+      "bc8cfce0cd4c4c318b5ffdef896c7007",
+      {
+        "details": [
+          "2f0e7e5c79bb4f189c8ac97e837da7e2",
+          "revision"
+        ],
+        "disclosure": null,
+        "id": "bc8cfce0cd4c4c318b5ffdef896c7007",
+        "operation": "publish",
+        "revisions": [
+          "active",
+          "legacy",
+          "legacy"
+        ],
+        "route": {
+          "destination": "task",
+          "operation": "publish",
+          "origin": "task-input:note",
+          "revision": "revision",
+          "source": {
+            "input": "note"
+          }
+        },
+        "scope": [
+          "task-input:note",
+          "note",
+          "task"
+        ],
+        "scope_key": "b1e193aa7e11f25ca10764bcef66e3a74aaf0fd243dda346277544271f8ffc39",
+        "state": "pending",
+        "task": "task",
+        "turn": "active"
+      }
+    ],
+    [
+      "revision",
+      "revision",
+      {
+        "note.txt": "b2s="
+      }
+    ],
+    [
+      "task",
+      "task",
+      {
+        "inputs": {
+          "note": "revision"
+        },
+        "plan_review_required": true,
+        "work": {}
+      }
+    ]
+  ],
+  "pv_point": [
+    [
+      "task",
+      1,
+      0,
+      null,
+      "{\"actor\":\"user\",\"cursor\":1,\"data\":{\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"context\":{\"events_advanced\":null,\"received_cursor\":0,\"seen_cursor\":null},\"revision\":0,\"seen_revision\":0,\"stale\":false,\"text\":\"first\"},\"kind\":\"instruction\",\"node\":\"task\",\"time_ms\":1796293701936}"
+    ],
+    [
+      "task",
+      2,
+      0,
+      null,
+      "{\"actor\":\"user\",\"cursor\":2,\"data\":{\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"context\":{\"events_advanced\":null,\"received_cursor\":1,\"seen_cursor\":null},\"revision\":0,\"seen_revision\":0,\"stale\":false,\"text\":\"second\"},\"kind\":\"instruction\",\"node\":\"task\",\"time_ms\":1796293701942}"
+    ],
+    [
+      "task",
+      3,
+      0,
+      null,
+      "{\"actor\":\"agent\",\"cursor\":3,\"data\":{\"cursor\":3,\"digest\":\"0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e\",\"plan_id\":\"f52f593d2f514059a8530735ebcdd092\",\"plan_revision\":1,\"status\":\"pending\"},\"kind\":\"plan_proposed\",\"node\":\"task\",\"time_ms\":1796293701956}"
+    ],
+    [
+      "task",
+      4,
+      0,
+      null,
+      "{\"actor\":\"user\",\"cursor\":4,\"data\":{\"action\":\"run\",\"controller\":\"controller:task\",\"cursor\":4,\"digest\":\"0bc43e73e4f43f6ae49721c4efd83fb49e796635832d410bc06010bc3d990f0e\",\"feedback\":\"\",\"idempotency_key\":\"run\",\"plan_id\":\"f52f593d2f514059a8530735ebcdd092\",\"plan_revision\":1,\"review_id\":\"56a37fdc1fd04949a644c371ca9b2f16\",\"stage\":\"plan\",\"task\":\"task\",\"time_ms\":1796293701965},\"kind\":\"plan_approved\",\"node\":\"task\",\"time_ms\":1796293701965}"
+    ],
+    [
+      "task",
+      5,
+      1,
+      null,
+      "{\"actor\":\"agent\",\"cursor\":5,\"instruction_cursor\":2,\"kind\":\"submitted\",\"nodes\":[\"publish\"],\"retry\":null,\"revision\":1,\"supersede\":null,\"time_ms\":1796293701972}"
+    ],
+    [
+      "task",
+      6,
+      1,
+      null,
+      "{\"actor\":\"host\",\"cursor\":6,\"data\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"revision\",\"source\":\"note\"}},\"id\":\"2f0e7e5c79bb4f189c8ac97e837da7e2\",\"requests\":{\"note\":\"bc8cfce0cd4c4c318b5ffdef896c7007\"},\"status\":\"permission_required\"},\"kind\":\"permission_required\",\"node\":\"publish\",\"time_ms\":1796293701974}"
+    ]
+  ],
+  "pv_node": [
+    [
+      "task",
+      "publish",
+      5
+    ]
+  ],
+  "pv_node_history": [
+    [
+      "task",
+      "publish",
+      5,
+      "{\"node\":{\"id\":\"publish\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"delivery\",\"outputs\":[]},\"activity\":{\"attempt\":1,\"id\":\"2f0e7e5c79bb4f189c8ac97e837da7e2\",\"status\":\"queued\"},\"driver\":null}"
+    ],
+    [
+      "task",
+      "publish",
+      6,
+      "{\"node\":{\"id\":\"publish\",\"inputs\":{\"note\":{\"input\":\"note\"}},\"kind\":\"delivery\",\"outputs\":[]},\"activity\":{\"attempt\":1,\"authority\":\"892c08ab0b819665117d8dfa33482d11ee291fa4550e3f800bee763f94bb2d60\",\"bindings\":{\"note\":{\"revision\":\"revision\",\"source\":\"note\"}},\"id\":\"2f0e7e5c79bb4f189c8ac97e837da7e2\",\"requests\":{\"note\":\"bc8cfce0cd4c4c318b5ffdef896c7007\"},\"status\":\"permission_required\"},\"driver\":null}"
+    ]
+  ]
+}

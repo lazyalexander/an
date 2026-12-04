@@ -3,7 +3,7 @@
 Configure Studio with
   {"agent": {"command": ["python3", "<repo>/examples/agents/codex_agent.py"],
              "env": ["CODEX_HOME"]}}
-The runner starts this script with the task's state directory as its working
+The runner starts this script with the host-assigned session directory as its working
 directory and the wake on stdin. Codex runs with its shell, web and file tools
 disabled; it sees only An MCP tools, and it resumes a thread only within the same task authority.
 """
@@ -60,14 +60,17 @@ def main():
                          "and the reviewed scope. Skip work already submitted and respect all denials.")
         elif event["kind"] == "resumed":
             lines.append("- the person resumed the task")
-    state = Path(wake["state_dir"])
-    authority = wake["authority"]
-    if not re.fullmatch(r"[0-9a-f]{64}", authority):
-        raise ValueError("Invalid wake authority")
-    state = state / authority
-    state.mkdir(mode=0o700, exist_ok=True)
     tools = TOOLS | ({"an_plan_get", "an_plan_propose"} if wake.get("plan_review_required") else {"an_scope_propose"})
-    session = Session(state, os.environ["AN_BINARY"], wake["task"], os.environ, tools=tools,
+    if "session_dir" in wake:
+        directory = Path(wake["session_dir"])
+    else:
+        # Previous detached controllers supply the unscoped task directory.
+        authority = wake.get("authority")
+        if not isinstance(authority, str) or not re.fullmatch(r"[0-9a-f]{64}", authority):
+            raise ValueError("Invalid wake authority")
+        directory = Path(wake["state_dir"]) / authority
+        directory.mkdir(mode=0o700, exist_ok=True)
+    session = Session(directory, os.environ["AN_BINARY"], wake["task"], os.environ, tools=tools,
                       optional_tools={"an_deliveries"})
     first = not session.session_file.exists()
     prompt = (BRIEF + "\n\n" if first else "") + "New events:\n" + "\n".join(lines)
@@ -75,4 +78,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--an-wake-capabilities"]:
+        print(json.dumps(["session-dir"]))
+    else:
+        main()

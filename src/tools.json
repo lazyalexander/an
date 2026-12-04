@@ -521,7 +521,7 @@
   },
   {
     "name": "an_graph_wait",
-    "description": "Return the earliest unread instruction_received, review_feedback, plan_approved or delivery before persistent blockers. Resume after the returned cursor. plan_proposal_required means the graph base changed and a fresh proposal is needed. latest_instruction_cursor is null when no current instruction exists.",
+    "description": "Return the earliest actionable unread instruction_received, review_feedback, plan_approved or delivery before persistent blockers. Explicit acknowledgements, the current reviewed revision and delivery reports determine which events still need action. Resume after the returned cursor. plan_proposal_required means the graph base changed and a fresh proposal is needed. latest_instruction_cursor is null when no current instruction exists.",
     "inputSchema": {
       "type": "object",
       "properties": {

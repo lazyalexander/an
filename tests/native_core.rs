@@ -2628,20 +2628,6 @@ async fn exercise_plan_loop(f: &Fixture) -> anyhow::Result<()> {
     assert!(review(&first, "changes_requested", "review", Some("  ")).is_err());
     let text = "Keep the FAQ to at most two questions.";
     let feedback = review(&first, "changes_requested", "review", Some(text)).unwrap();
-    draft["idempotency_key"] = json!("second");
-    draft["previous_plan_revision"] = json!(1);
-    let second = propose(draft.clone()).await?;
-    let rejected = review(&second, "rejected", "reject", None).unwrap();
-    assert_eq!(
-        review(&second, "rejected", "reject", None).unwrap(),
-        rejected
-    );
-    draft["idempotency_key"] = json!("third");
-    draft["previous_plan_revision"] = json!(2);
-    let third = propose(draft).await?;
-    assert!(review(&second, "run", "stale", None).is_err());
-    let approved = review(&third, "run", "approve", None).unwrap();
-    assert!(review(&third, "rejected", "race", None).is_err());
     let event = wait(first["cursor"].clone()).await?;
     for (key, expected) in [
         ("reason", json!("review_feedback")),
@@ -2655,11 +2641,24 @@ async fn exercise_plan_loop(f: &Fixture) -> anyhow::Result<()> {
     ] {
         assert_eq!(event[key], expected);
     }
-    assert_eq!(wait(event["cursor"].clone()).await?["action"], "rejected");
+    draft["idempotency_key"] = json!("second");
+    draft["previous_plan_revision"] = json!(1);
+    let second = propose(draft.clone()).await?;
+    let rejected = review(&second, "rejected", "reject", None).unwrap();
     assert_eq!(
-        wait(rejected["cursor"].clone()).await?["reason"],
-        "plan_approved"
+        review(&second, "rejected", "reject", None).unwrap(),
+        rejected
     );
+    assert_eq!(wait(event["cursor"].clone()).await?["action"], "rejected");
+    draft["idempotency_key"] = json!("third");
+    draft["previous_plan_revision"] = json!(2);
+    let third = propose(draft).await?;
+    assert!(review(&second, "run", "stale", None).is_err());
+    let approved = review(&third, "run", "approve", None).unwrap();
+    assert!(review(&third, "rejected", "race", None).is_err());
+    let event = wait(first["cursor"].clone()).await?;
+    assert_eq!(event["reason"], "plan_approved");
+    assert_eq!(event["cursor"], approved["cursor"]);
     assert_eq!(
         call("an_graph_state", json!({})).await?["activity"],
         json!({})
@@ -2738,8 +2737,7 @@ async fn exercise_plan_loop(f: &Fixture) -> anyhow::Result<()> {
         .graph("instruct", json!({"text":"Use this version","revision":1}))
         .unwrap();
     let first_instruction = wait(fifth["cursor"].clone()).await?;
-    assert_eq!(first_instruction["reason"], "plan_approved");
-    let first_instruction = wait(first_instruction["cursor"].clone()).await?;
+    assert_eq!(first_instruction["reason"], "instruction_received");
     assert_eq!(first_instruction["text"], "Use a revised input");
     assert_eq!(
         first_instruction["latest_instruction_cursor"],
@@ -2880,7 +2878,6 @@ fn minutes_graph_admission_without_plan_mode_uses_existing_submit_contract() {
 #[test]
 fn instruction_retires_capacity_waiters_before_and_after_graph_checkpoint() -> anyhow::Result<()> {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    use std::time::Duration;
 
     for checkpoint in ["queued", "running"] {
         let f = Fixture::graph_task();
@@ -2906,6 +2903,14 @@ fn instruction_retires_capacity_waiters_before_and_after_graph_checkpoint() -> a
         let fd = lease.as_raw_fd();
         let lock = fs::File::open(f.root.join("locks/task"))?;
         lock.lock()?;
+        // The real launcher commits the reservation before spawning. The
+        // worker reads its task before acquiring this lock to verify its PID.
+        f.insert(
+            "run",
+            "waiter",
+            json!({"id":"waiter","task":"task","instance":"i",
+            "status":"running","capacity_managed":true,"graph_bindings":{}}),
+        );
         let mut command = Command::new(env!("CARGO_BIN_EXE_an"));
         command
             .args(["_worker", "waiter", &fd.to_string()])
@@ -2921,16 +2926,14 @@ fn instruction_retires_capacity_waiters_before_and_after_graph_checkpoint() -> a
             });
         }
         let mut worker = command.spawn()?;
-        f.insert(
-            "run",
-            "waiter",
-            json!({"id":"waiter","task":"task","instance":"i","worker_pid":worker.id(),
-            "status":"running","capacity_managed":true,"graph_bindings":{}}),
-        );
+        f.db.execute(
+            "UPDATE objects SET body=json_set(body,'$.worker_pid',?) WHERE kind='run' AND id='waiter'",
+            [worker.id()],
+        )?;
         drop(lock);
         drop(lease);
-        std::thread::sleep(Duration::from_millis(250));
-        assert!(worker.try_wait()?.is_none());
+        // The admitted ticket occupies the only slot until instruct returns,
+        // regardless of which process acquires the task lock first.
         let instruction = f.graph("instruct", json!({"revision":1,"text":"change the job"}));
         f.db.execute("DELETE FROM execution_queue WHERE run='started'", [])?;
         assert!(worker.wait()?.success());
@@ -3027,6 +3030,52 @@ fn supersession_retires_permission_committed_before_graph_checkpoint() -> anyhow
         "superseded"
     );
     assert_eq!(f.graph("deliveries", json!({})).unwrap(), json!([]));
+    Ok(())
+}
+
+#[test]
+fn closed_summary_reconciles_abandoned_send_after_lease_release() -> anyhow::Result<()> {
+    let mut f = Fixture::graph_task();
+    let leases = f.root.join("model-leases");
+    fs::create_dir_all(&leases)?;
+    let lease = fs::File::create(leases.join("attempt"))?;
+    lease.lock()?;
+    f.insert(
+        "model_call",
+        "attempt",
+        json!({"task":"task","attempt":"attempt","state":"sending"}),
+    );
+    f.graph("finish", json!({})).unwrap();
+    f.turn = None;
+    let send_state = || -> rusqlite::Result<String> {
+        f.db.query_row(
+            "SELECT json_extract(body,'$.state') FROM objects WHERE kind='model_call' AND id='attempt'",
+            [], |r| r.get(0),
+        )
+    };
+    let graph = || -> rusqlite::Result<String> {
+        f.db.query_row(
+            "SELECT body FROM objects WHERE kind='graph' AND id='task'",
+            [],
+            |r| r.get(0),
+        )
+    };
+    let closed = graph()?;
+    let summary = f.graph("summary", json!({})).unwrap();
+    assert_eq!(summary["closed"], true);
+    assert_eq!(summary["authorized"], false);
+    assert_eq!(send_state()?, "sending");
+    drop(lease);
+    assert_eq!(f.graph("summary", json!({})).unwrap(), summary);
+    assert_eq!(send_state()?, "unknown");
+    assert_eq!(graph()?, closed);
+    f.graph("finish", json!({})).unwrap();
+    let collected: bool = f.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM objects WHERE kind='revision_gc' AND id='task')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(collected);
     Ok(())
 }
 

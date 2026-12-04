@@ -84,25 +84,25 @@ def restricted_exec(directory, model_name):
 
 
 class Session:
-    def __init__(self, directory, binary, task, env, tools=TOOLS, model_name=MODEL, optional_tools=()):
+    def __init__(self, session_dir, binary, task, env, tools=TOOLS, model_name=MODEL, optional_tools=()):
+        # The host binds this directory and delegated credential to the same wake.
+        # All resumable state, including the CLI home and inventory, lives here.
         self.tools = set(tools)
         self.optional_tools = set(optional_tools)
-        self.work = directory / "agent"
+        self.work = session_dir / "agent"
         self.work.mkdir(exist_ok=True)
-        home = directory / "codex"
+        home = session_dir / "codex"
         home.mkdir(mode=0o700, exist_ok=True)
-        env = dict(env)
-        if not env.get("AN_AGENT_TOKEN") and env.get("AN_TURN"):
-            grant = subprocess.check_output([binary, "permission", "delegate", "--task", task], env=env)
-            env["AN_AGENT_TOKEN"] = json.loads(grant)["agent_token"]
+        if not env.get("AN_AGENT_TOKEN"):
+            raise ValueError("Session requires a host-delegated credential")
         self.env = {
             k: env[k]
             for k in ("HOME", "PATH", "TMPDIR", "AN_HOME", "AN_AGENT_TOKEN")
             if k in env
         }
         self.env["CODEX_HOME"] = str(home)
-        self.session_file = directory / "thread"
-        self.args = restricted_exec(directory, model_name) + ["--json"]
+        self.session_file = session_dir / "thread"
+        self.args = restricted_exec(session_dir, model_name) + ["--json"]
         settings = {
             "mcp_servers.an.command": str(binary),
             "mcp_servers.an.args": ["mcp", "--task", task],
@@ -113,7 +113,7 @@ class Session:
         }
         for k, v in settings.items():
             self.args.extend(["-c", k + "=" + json.dumps(v)])
-        self.check_tools(directory)
+        self.check_tools(session_dir)
         auth = Path(env.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
         if not (home / "auth.json").exists():
             (home / "auth.json").symlink_to(auth.resolve(strict=True))

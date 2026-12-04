@@ -485,9 +485,11 @@ function renderControls() {
   const paused = view.control === "paused";
   el("control-state").textContent = view.closed ? t("control.closed") : paused ? t("control.paused") : "";
   const agent = view.agent || {};
-  el("agent-state").textContent = agent.state === "running" ? t("agent.running")
+  const status = agent.state === "running" ? t("agent.running")
     : agent.state === "waiting" && agent.reason === "connection" ? t("agent.waiting_for_connection")
     : agent.state === "failed" ? t("agent.failed", {detail: agent.detail || ""}) : "";
+  const supervision = agent.state === "running" ? agent.detail : "";
+  el("agent-state").textContent = [status, supervision, agent.log_error].filter(Boolean).join(" · ");
   if (!view.authorized || view.closed) {
     el("instruct").hidden = true;
     return el("task-controls").replaceChildren(
