@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::wire::{
-    read, Activity, Definition, EventData, Graph, Intent, Map, Request, RequestDetails,
+    read, Activity, Definition, EventData, Graph, Intent, Map, Plan, Request, RequestDetails,
 };
 use super::{Endpoint, ProducerSnapshot};
 
@@ -23,6 +23,9 @@ struct TaskView<'a> {
     authorized: bool,
     timeline: Vec<TimelineRow>,
     control: String,
+    plan_review_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<Plan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     permissions: Option<Vec<PendingRequest>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,7 +69,19 @@ pub(in crate::graph) fn task(
         None
     };
     let timeline = timeline(&graph);
+    // The plan head is shown only to the authority that proposed it.
+    let plan = match (row.get("plan").filter(|v| v.is_object()), &authority) {
+        (Some(head), Some(authority))
+            if crate::graph::plan::visible_revision(db, task, head, authority)? =>
+        {
+            Some(read(head)?)
+        }
+        (Some(head), _) => Some(read(&crate::graph::plan::withheld_revision(head))?),
+        (None, _) => None,
+    };
     let view = TaskView {
+        plan_review_required: t["plan_review_required"] == true,
+        plan,
         intent,
         permissions,
         deliveries: summary

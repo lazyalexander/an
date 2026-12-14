@@ -999,3 +999,25 @@ fn malformed_model_usage_is_omitted_without_hiding_the_graph() {
         f.graph("view", json!({})).unwrap();
     }
 }
+
+#[test]
+fn studio_view_shows_the_plan_head_only_to_its_authority() {
+    let mut f = registry("plan");
+    let mut task = f.stored("task", "task");
+    task["plan_review_required"] = json!(true);
+    f.insert("task", "task", task);
+    let mut graph = f.stored("graph", "task");
+    graph["plan"] = json!({"plan_id":"p","plan_revision":2,"digest":"d","status":"pending","cursor":3,
+        "authority":fixture_authority("active")});
+    f.insert("graph", "task", graph);
+    let view = f.graph("view", json!({})).unwrap();
+    assert_eq!(view["plan_review_required"], true);
+    assert_eq!(view["plan"]["digest"], "d");
+    assert_eq!(view["plan"]["status"], "pending");
+    f.rotate("next");
+    let view = f.graph("view", json!({})).unwrap();
+    assert_eq!(
+        view["plan"],
+        json!({"plan_id":"p","plan_revision":2,"status":"authority_changed"})
+    );
+}

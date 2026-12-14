@@ -355,6 +355,64 @@ function renderIntent(card) {
   };
   parent.replaceChildren(form);
 }
+// A reviewed task shows the agent's plan; nothing runs until the person approves it.
+let planKey = null, planDetail = null;
+async function renderPlan() {
+  const box = el("plan");
+  const plan = view.plan;
+  if (!view.plan_review_required || !view.authorized || view.closed) { planKey = null; return box.replaceChildren(); }
+  const key = JSON.stringify([plan?.plan_id, plan?.plan_revision, plan?.status]);
+  if (key === planKey) return;
+  planKey = key;
+  const article = document.createElement("article");
+  article.className = "plan";
+  const line = text => { const p = document.createElement("p"); p.textContent = text; return p; };
+  if (!plan) return box.replaceChildren(timelineHasInstruction() ? Object.assign(article, {textContent: t("plan.waiting")}) : "");
+  if (plan.status === "authority_changed") return box.replaceChildren();
+  if (plan.status !== "pending") {
+    const done = plan.status === "approved" || plan.status === "consumed";
+    article.append(line(t(done ? "plan.approved" : "plan.revising", {revision: plan.plan_revision})));
+    return box.replaceChildren(article);
+  }
+  planDetail = await api("plan-show", {revision: plan.plan_revision});
+  const heading = document.createElement("h2");
+  heading.textContent = t("plan.heading", {revision: plan.plan_revision});
+  const steps = document.createElement("ol");
+  for (const step of planDetail.steps || []) {
+    const item = document.createElement("li"), name = document.createElement("strong");
+    name.textContent = step.node;
+    item.append(name, " — ", step.description);
+    steps.append(item);
+  }
+  const routes = document.createElement("ul");
+  for (const route of planDetail.routes || []) {
+    const item = document.createElement("li");
+    const source = route.source?.input ?? [route.source?.node, route.source?.port].filter(Boolean).join("/");
+    item.textContent = t("plan.route", {operation: route.operation, source, destination: route.destination});
+    routes.append(item);
+  }
+  const label = document.createElement("label"), feedback = document.createElement("textarea");
+  label.textContent = t("plan.review_label");
+  feedback.rows = 2; feedback.placeholder = t("plan.placeholder");
+  label.append(feedback);
+  const review = action => async () => {
+    const text = feedback.value.trim();
+    if (action === "changes_requested" && !text) return status(t("plan.need_text"));
+    await api("plan-review", {plan_id: plan.plan_id, plan_revision: plan.plan_revision, digest: planDetail.digest,
+      action, ...(text ? {feedback: text} : {}), idempotency_key: crypto.randomUUID()});
+    status(t("plan.sent"));
+    planKey = null;
+    await update();
+  };
+  const actions = document.createElement("div");
+  actions.className = "plan-actions";
+  actions.append(button(t("plan.add"), review("changes_requested")), button(t("plan.reject"), review("rejected")),
+    Object.assign(button(t("plan.run"), review("run")), {className: "primary"}));
+  article.append(heading, line(t("plan.nothing_runs")), Object.assign(document.createElement("h3"), {textContent: t("plan.steps")}), steps,
+    Object.assign(document.createElement("h3"), {textContent: t("plan.access")}), routes, label, actions);
+  box.replaceChildren(article);
+}
+const timelineHasInstruction = () => (view.timeline || []).some(row => row.kind === "instruction");
 let lastDelivery;
 async function render() {
   const activity = Object.entries(view.activity || {});
@@ -370,6 +428,7 @@ async function render() {
   const title=id=>view.nodes[id]?.title || id;
   el("task").textContent = view.task;
   renderControls();
+  await renderPlan().catch(e => status(e.message));
   el("graph-nodes").replaceChildren(...nav(activity.map(([id,s])=>[id,title(id)+" · "+statusLabel(s.status)]),
     selection?.kind==="node" && selection.id,id=>select("node",id)));
   renderIntent(view.intent);
@@ -506,7 +565,7 @@ let inFlight;
 function openTask(id) {
   currentTask = id;
   try { id ? sessionStorage.setItem("studio-task", id) : sessionStorage.removeItem("studio-task"); } catch {}
-  view = undefined; selection = undefined; instanceKey = null;
+  view = undefined; selection = undefined; instanceKey = null; planKey = null;
   el("title").textContent = t("heading");
   el("timeline").replaceChildren(); el("content").replaceChildren(); el("controls").replaceChildren();
   return update();
