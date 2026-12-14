@@ -3882,3 +3882,6 @@ mod upgrade;
 
 #[path = "native_core/benchmark.rs"]
 mod long_history_benchmark;
+
+#[path = "native_core/publication.rs"]
+mod publication_review;

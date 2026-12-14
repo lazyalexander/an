@@ -75,7 +75,7 @@ pub fn host(task: &str, action: &str, args: &Value) -> Result<Value> {
             tx.commit()?;
             instances::finish_unloads(&mut db, task, &lock)
         }
-        "panel" | "decision" | "viewed" | "respond" | "draft" => {
+        "panel" | "decision" | "viewed" | "respond" | "draft" | "publication-review" => {
             surfaces::handle(tx, lock, task, graph, action, args)
         }
         _ => anyhow::bail!("Unknown graph host action"),

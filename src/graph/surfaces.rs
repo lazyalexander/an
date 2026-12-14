@@ -252,6 +252,143 @@ pub(super) fn handle(
     if action == "draft" {
         ensure!(state["status"] == "waiting", "Surface closed");
         put(&tx, "graph_draft", &request, &args["value"])?;
+    } else if action == "publication-review" {
+        // One review of a confirmation panel: publish approves exactly the displayed
+        // material for the deliveries that wait on this panel; the two returns retire
+        // that work and send the person's words back to the agent with the plan.
+        permission::controller(&tx, task)?;
+        super::plan::check_keys(
+            args,
+            &["node", "request", "action", "feedback", "idempotency_key"],
+        )?;
+        ensure!(
+            node["package"]["declaration"]["decision"]["type"] == "confirm"
+                || node.get("confirm_delivery").is_some(),
+            "Expected a confirmation panel"
+        );
+        let key = canonical(&json!([task, args["idempotency_key"]]));
+        if let Some(receipt) = find(&tx, "publication_review", &key)? {
+            ensure!(
+                receipt["args"] == *args,
+                "Idempotency key reused with different review"
+            );
+            return super::projection::plan_receipt("publication_review", &receipt["result"]);
+        }
+        ensure!(
+            state["status"] == "waiting" && state["seen"] == true,
+            "Open the confirmation before reviewing it"
+        );
+        let action = field(args, "action")?;
+        let feedback = args
+            .get("feedback")
+            .map(|v| v.as_str().context("Expected feedback text"))
+            .transpose()?
+            .unwrap_or("");
+        let request = field(&state, "id")?.to_owned();
+        let review_id = crate::store::uid();
+        let result = match action {
+            "publish" => {
+                let response = json!({"confirmed": true});
+                response_valid(&node["response"], &response)?;
+                if node.get("confirm_delivery").is_some() {
+                    state["confirmations"] =
+                        super::confirmation::record(&tx, task, &graph, &node, &state, &response)?;
+                }
+                // Deliveries that wait on this panel may publish the displayed revisions once.
+                let deliveries: Vec<String> = graph["nodes"]
+                    .as_object()
+                    .context("Missing nodes")?
+                    .iter()
+                    .filter(|(_, n)| {
+                        n["kind"] == "delivery"
+                            && (n["after"]
+                                .as_array()
+                                .is_some_and(|a| a.contains(&json!(id)))
+                                || n["inputs"]
+                                    .as_object()
+                                    .is_some_and(|i| i.values().any(|r| r["node"] == id)))
+                    })
+                    .map(|(d, _)| d.clone())
+                    .collect();
+                ensure!(
+                    !deliveries.is_empty(),
+                    "No delivery waits on this confirmation"
+                );
+                for binding in state["bindings"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, b)| b)
+                {
+                    let revision = field(binding, "revision")?;
+                    put(
+                        &tx,
+                        "publication_approval",
+                        &canonical(&json!([task, revision])),
+                        &json!({"task":task,"revision":revision,"authority":state["authority"],"deliveries":deliveries,
+                                "request":request,"review_id":review_id,"state":"approved"}),
+                    )?;
+                }
+                state["response"] = response.clone();
+                let rev = revision(
+                    &tx,
+                    &json!({"response.json":STANDARD.encode(serde_json::to_vec(&response)?)}),
+                )?;
+                state["outputs"]["response"] = json!({"revision":rev});
+                state["status"] = json!("done");
+                graph["activity"][id] = state.clone();
+                evidence::activity_event(
+                    &mut graph,
+                    "user",
+                    "responded",
+                    id,
+                    json!({"request":request,"revision":rev,"bindings":state["bindings"],"response":response,
+                           "review_id":review_id,"deliveries":deliveries}),
+                );
+                let cursor = graph["events"].as_array().map_or(0, Vec::len);
+                json!({"review_id":review_id,"status":"published","cursor":cursor})
+            }
+            "changes_requested" | "rejected" => {
+                ensure!(
+                    action == "rejected" || !feedback.trim().is_empty(),
+                    "Changes requested requires nonempty feedback"
+                );
+                ensure!(
+                    get(&tx, "task", task)?["plan_review_required"] == true,
+                    "Returning work requires plan review"
+                );
+                graph["activity"][id]["status"] = json!("superseded");
+                let retired = retire_dependents(&mut graph, id)?;
+                evidence::activity_event(
+                    &mut graph,
+                    "user",
+                    "returned",
+                    id,
+                    json!({"request":request,"review_id":review_id,"action":action,"retired":retired}),
+                );
+                let cursor = graph["events"].as_array().unwrap().len() + 1;
+                let review = json!({"task":task,"stage":"confirm","node":id,"request":request,"action":action,
+                    "feedback":feedback,"review_id":review_id,"cursor":cursor,"authority":state["authority"],
+                    "controller":permission::controller_identity(&tx,task)?,"time_ms":super::now_ms(),
+                    "idempotency_key":args["idempotency_key"],"retired":retired});
+                super::plan::return_from_confirmation(&tx, task, &mut graph, &review)?;
+                json!({"review_id":review_id,"status":action,"cursor":cursor})
+            }
+            _ => anyhow::bail!("Unknown publication review action"),
+        };
+        put(&tx, "graph", task, &graph)?;
+        put(
+            &tx,
+            "publication_review",
+            &key,
+            &json!({"args":args,"result":result}),
+        )?;
+        tx.commit()?;
+        drop(lock);
+        if let Err(error) = wake(task) {
+            eprintln!("Review recorded. Scheduler will reconcile on next state read: {error}");
+        }
+        return super::projection::plan_receipt("publication_review", &result);
     } else if action == "respond" {
         let response = args.get("value").context("Expected response")?;
         if state.get("response") == Some(response) {

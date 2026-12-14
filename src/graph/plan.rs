@@ -69,7 +69,7 @@ pub(super) fn latest_instruction<'a>(
         .find(|e| instruction_visible(e, authority)))
 }
 
-fn check_keys(args: &Value, keys: &[&str]) -> Result<()> {
+pub(super) fn check_keys(args: &Value, keys: &[&str]) -> Result<()> {
     ensure!(
         args.as_object()
             .is_some_and(|m| m.keys().all(|k| keys.contains(&k.as_str()))),
@@ -468,6 +468,35 @@ fn review(
     Ok(
         json!({"review_id":id,"status":status,"plan_revision":plan["plan_revision"],"cursor":cursor}),
     )
+}
+
+/// A person returned the published result at the confirmation step. The
+/// consumed head takes the review action so the agent drafts a new revision.
+pub(super) fn return_from_confirmation(
+    db: &rusqlite::Transaction,
+    task: &str,
+    graph: &mut Value,
+    review: &Value,
+) -> Result<()> {
+    let head = graph["plan"].clone();
+    ensure!(head.is_object(), "Returning work requires a reviewed plan");
+    let action = field(review, "action")?;
+    let key = revision_key(task, &head["plan_revision"]);
+    let mut stored = json!({"plan_id":head["plan_id"],"plan_revision":head["plan_revision"],"digest":head["digest"]});
+    stored
+        .as_object_mut()
+        .unwrap()
+        .extend(review.as_object().unwrap().clone());
+    put(db, "plan_review", field(review, "review_id")?, &stored)?;
+    put(
+        db,
+        "plan_state",
+        &key,
+        &json!({"status":action,"review":stored}),
+    )?;
+    graph["plan"]["status"] = json!(action);
+    event(graph, "user", "review_feedback", task, stored);
+    Ok(())
 }
 
 pub(super) fn invalidate_head(

@@ -139,7 +139,7 @@ sources = [
   "src/graph.rs::dispatch", # Submission + idempotency, and say + message receipt.
   "src/graph/host.rs::host", # Commits instruct/control/finish after borrowed writes.
   "src/graph/plan.rs::execute", # Plan state and replay record.
-  "src/graph/surfaces.rs::handle", # View, draft, answer and confirmation settlement.
+  "src/graph/surfaces.rs::handle", # View, draft, answer, confirmation settlement and publication review.
   "src/graph/scheduler/transition.rs::transition_event", # Commits the effect with its graph checkpoint.
   "src/graph/scheduler/expansion.rs::accept_expansion", # Admission or pending gate with checkpoint.
   "src/graph/sources.rs::read", # Evidence permission request or its consumption.

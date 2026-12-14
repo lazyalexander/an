@@ -32,6 +32,9 @@ pub(super) fn schedule(
         } else {
             "studio"
         };
+        if delivery && confirmed_publication(tx, task, node, state, name, item, dest)? {
+            continue;
+        }
         if let Some(p) = permission::graph_gate(
             tx,
             task,
@@ -104,4 +107,44 @@ pub(super) fn schedule(
     // Commit permission consumption with its result, even across a process exit.
     put(tx, "graph_ready", &attempt, state)?;
     Ok(())
+}
+
+/// A person published this exact revision from the confirmation panel that
+/// this delivery waits on. Consume that approval once instead of asking again.
+fn confirmed_publication(
+    tx: &rusqlite::Transaction,
+    task: &str,
+    node: &Value,
+    state: &Value,
+    name: &str,
+    item: &Value,
+    dest: &str,
+) -> Result<bool> {
+    let Some(revision) = item["revision"].as_str() else {
+        return Ok(false);
+    };
+    let key = canonical(&json!([task, revision]));
+    let Some(mut approval) = find(tx, "publication_approval", &key)? else {
+        return Ok(false);
+    };
+    if approval["state"] != "approved"
+        || approval["authority"] != state["authority"]
+        || !approval["deliveries"]
+            .as_array()
+            .is_some_and(|d| d.contains(&node["id"]))
+    {
+        return Ok(false);
+    }
+    approval["state"] = json!("used");
+    approval["attempt"] = state["id"].clone();
+    put(tx, "publication_approval", &key, &approval)?;
+    put(
+        tx,
+        "effect",
+        &crate::store::uid(),
+        &json!({"task":task,"operation":"publish","scope":[super::binding_origin(item),name,dest],
+                "details":[state["id"],revision],"revisions":permission::stamp(tx, task)?,
+                "authority":"confirmation","review":approval["review_id"]}),
+    )?;
+    Ok(true)
 }
