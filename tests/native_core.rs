@@ -3879,3 +3879,6 @@ mod graph_projection;
 
 #[path = "native_core/upgrade.rs"]
 mod upgrade;
+
+#[path = "native_core/benchmark.rs"]
+mod long_history_benchmark;

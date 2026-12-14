@@ -209,7 +209,9 @@ fn validate_static(
         }
         previous = Some(id);
     }
-    validate(&nodes).context("Steps out of dependency order")?;
+    if steps.len() > 1 {
+        validate(&nodes).context("Steps out of dependency order")?;
+    }
     for node in additions {
         if let Some(save) = node.get("save") {
             ensure!(

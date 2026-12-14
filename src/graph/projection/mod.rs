@@ -118,8 +118,29 @@ fn project_bindings(
     Ok(Some(Some(visible)))
 }
 
+/// Usage counts come from the model backend unvalidated. Keep the valid
+/// counts and drop the rest so one malformed report cannot hide the task.
+fn telemetry(row: &Value) -> std::borrow::Cow<'_, Value> {
+    let usage = &row["usage"];
+    let valid = usage.is_null()
+        || usage
+            .as_object()
+            .is_some_and(|u| u.values().all(Value::is_u64));
+    if valid {
+        return std::borrow::Cow::Borrowed(row);
+    }
+    let mut row = row.clone();
+    match row["usage"].as_object_mut() {
+        Some(usage) => usage.retain(|_, v| v.is_u64()),
+        None => {
+            row.as_object_mut().map(|r| r.remove("usage"));
+        }
+    }
+    std::borrow::Cow::Owned(row)
+}
+
 fn model_call(snapshot: &ProducerSnapshot<'_>, row: &Value, cursor: u64) -> Result<ModelCall> {
-    let mut call: ModelCall = read(row)?;
+    let mut call: ModelCall = read(&telemetry(row))?;
     let node = row["node"].as_str().unwrap_or_default();
     let binding = row["bindings"]
         .get("request")

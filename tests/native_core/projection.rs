@@ -978,3 +978,24 @@ async fn caught_up_wait_skips_historical_surface_proofs() -> anyhow::Result<()> 
     peer.cancel().await?;
     Ok(())
 }
+
+#[test]
+fn malformed_model_usage_is_omitted_without_hiding_the_graph() {
+    let f = registry("usage");
+    let mut call = f.stored("model_call", "model-attempt");
+    call["usage"] = json!({"input_tokens":1.0,"output_tokens":12});
+    f.insert("model_call", "model-attempt", call.clone());
+    let mut graph = f.stored("graph", "task");
+    graph["activity"]["m"]["evidence"] = call;
+    f.insert("graph", "task", graph);
+    let state = f.graph("state", json!({})).unwrap();
+    let usage = &state["activity"]["m"]["evidence"]["usage"];
+    assert_eq!(usage, &json!({"output_tokens":12}), "{state}");
+    for bad in [json!("lots"), json!({"input_tokens":"x"})] {
+        let mut call = f.stored("model_call", "model-attempt");
+        call["usage"] = bad;
+        f.insert("model_call", "model-attempt", call);
+        f.graph("state", json!({})).unwrap();
+        f.graph("view", json!({})).unwrap();
+    }
+}

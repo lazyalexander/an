@@ -502,3 +502,119 @@ fn previous_expansion_checkpoint_preserves_pending_panel() {
     assert_eq!(state["activity"]["later"]["status"], "done");
     assert_eq!(f.graph("finish", json!({})).unwrap()["closed"], true);
 }
+
+#[test]
+fn graph_checkpoint_upgrade_preserves_history_and_writes_only_changed_nodes() -> anyhow::Result<()>
+{
+    let f = registry(true);
+    // An older registry has this trigger name. Reopening must replace it
+    // without backfilling or rewriting historical cursors.
+    f.db.execute_batch(
+        "DROP TRIGGER pv_record_graph_indexed;
+        CREATE TRIGGER pv_record_graph AFTER INSERT ON objects WHEN NEW.kind='graph'
+        BEGIN SELECT RAISE(ABORT,'old trigger was not replaced'); END;",
+    )?;
+    f.call(&["plan", "show", "--task", "task"]);
+    let mut graph = f.stored("graph", "task");
+    let events = graph["events"].as_array_mut().unwrap();
+    let cursor = events.len() + 1;
+    events.push(json!({"cursor":cursor,"kind":"expanded"}));
+    let id = "step.α";
+    let node = json!({"id":id,"kind":"run"});
+    let activity = json!({"status":"queued"});
+    graph["nodes"][id] = node.clone();
+    graph["activity"][id] = activity.clone();
+    graph["drivers"] = json!({id:"review"});
+    f.insert("graph", "task", graph.clone());
+    let rows = |cursor: usize| -> rusqlite::Result<Vec<(String, String)>> {
+        f.db.prepare(
+            "SELECT node,body FROM pv_node_history WHERE task='task' AND cursor=? ORDER BY node",
+        )?
+        .query_map([cursor], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+    };
+    let first = rows(cursor)?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0, id);
+    assert_eq!(
+        serde_json::from_str::<Value>(&first[0].1)?,
+        json!({"node":node,"activity":activity,"driver":"review"})
+    );
+    graph["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"cursor":cursor+1,"kind":"running"}));
+    graph["activity"][id]["status"] = json!("running");
+    f.insert("graph", "task", graph.clone());
+    assert_eq!(rows(cursor)?, first);
+    assert_eq!(rows(cursor + 1)?.len(), 1);
+    graph["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"cursor":cursor+2,"kind":"message"}));
+    f.insert("graph", "task", graph);
+    assert!(rows(cursor + 2)?.is_empty());
+    Ok(())
+}
+
+/// Measure fresh follow-up proposals and progress messages, including each history checkpoint.
+#[tokio::test]
+#[ignore = "release-mode graph latency benchmark"]
+async fn graph_write_scaling() -> anyhow::Result<()> {
+    for (count, chained) in [(32, true), (1024, false), (1024, true), (4096, true)] {
+        let f = registry(true);
+        let mut graph = f.stored("graph", "task");
+        let mut previous = "later".to_owned();
+        let mut members = Vec::new();
+        for i in 0..count {
+            let id = format!("stage-{i:05}");
+            let predecessor = if chained { &previous } else { "later" };
+            graph["nodes"][&id] = json!({"id":id,"kind":"delivery","after":[predecessor],
+                "inputs":{"note":{"input":"note"}},"outputs":[]});
+            graph["activity"][&id] = json!({"attempt":1,"id":id,"status":"queued"});
+            members.push(id.clone());
+            previous = id;
+        }
+        let cursor = graph["events"].as_array().unwrap().len() + 1;
+        graph["events"].as_array_mut().unwrap().push(json!({"cursor":cursor,"actor":"agent",
+            "kind":"submitted","revision":2,"data":{"authority":fixture_authority("active")},"nodes":members}));
+        graph["revision"] = json!(2);
+        f.insert("graph", "task", graph);
+        let peer = legacy_peer(&f).await?;
+        let mut proposals = Vec::new();
+        let mut messages = Vec::new();
+        for sample in 0..4 {
+            let draft = json!({"base_revision":2,"previous_plan_revision":sample + 1,
+                "idempotency_key":format!("measure-{sample}"),"steps":[],
+                "nodes":[{"id":"next","kind":"delivery","after":[previous],"inputs":{"note":{"input":"note"}},"outputs":[]}],
+                "routes":[{"operation":"publish","destination":"task","origin":"task-input:note","source":{"input":"note"}}]});
+            let start = std::time::Instant::now();
+            let receipt = agent_call(&peer, "an_plan_propose", draft).await?;
+            let elapsed = start.elapsed();
+            assert_eq!(receipt["status"], "pending");
+            assert_eq!(receipt["cursor"], cursor + 2 * sample + 1);
+            assert_eq!(receipt["plan_revision"], sample + 2);
+            if sample > 0 {
+                proposals.push(elapsed);
+            }
+
+            let message = json!({"text":"Working","idempotency_key":format!("message-{sample}")});
+            let start = std::time::Instant::now();
+            let receipt = agent_call(&peer, "an_graph_say", message).await?;
+            let elapsed = start.elapsed();
+            assert_eq!(receipt["cursor"], cursor + 2 * sample + 2);
+            if sample > 0 {
+                messages.push(elapsed);
+            }
+        }
+        for (op, mut samples) in [("propose", proposals), ("say", messages)] {
+            samples.sort();
+            eprintln!(
+                "nodes={count} chained={chained} {op} median={:?} samples={samples:?}",
+                samples[1]
+            );
+        }
+        peer.cancel().await?;
+    }
+    Ok(())
+}

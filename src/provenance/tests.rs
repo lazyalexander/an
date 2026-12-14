@@ -313,3 +313,101 @@ fn split_and_merge_keep_both_paths_to_the_original_block() -> Result<()> {
     }
     Ok(())
 }
+
+// The step 6 history trigger must record the same points, first sightings
+// and changed-node snapshots as the trigger it replaces.
+const PREVIOUS_GRAPH_TRIGGER: &str = "CREATE TRIGGER pv_record_graph AFTER INSERT ON objects
+WHEN NEW.kind='graph' AND json_type(NEW.body,'$.revision')='integer'
+AND json_type(NEW.body,'$.events')='array' AND NOT EXISTS (
+    SELECT 1 FROM pv_point WHERE task=NEW.id AND cursor=json_array_length(NEW.body,'$.events')
+)
+BEGIN
+    INSERT INTO pv_point VALUES(NEW.id,json_array_length(NEW.body,'$.events'),
+        json_extract(NEW.body,'$.revision'),json_extract(NEW.body,'$.control'),json_extract(NEW.body,'$.events[#-1]'));
+    INSERT OR IGNORE INTO pv_node
+        SELECT NEW.id,key,json_array_length(NEW.body,'$.events') FROM json_each(NEW.body,'$.nodes')
+        WHERE NOT EXISTS (SELECT 1 FROM pv_node WHERE task=NEW.id AND node=key);
+    INSERT INTO pv_node_history
+        SELECT NEW.id,n.key,json_array_length(NEW.body,'$.events'),
+            json_object('node',json(n.value),'activity',json(a.value),'driver',d.value) AS snapshot
+        FROM json_each(NEW.body,'$.nodes') n JOIN json_each(NEW.body,'$.activity') a ON a.key=n.key
+        LEFT JOIN json_each(NEW.body,'$.drivers') d ON d.key=n.key
+        WHERE snapshot IS NOT (SELECT h.body FROM pv_node_history h
+            WHERE h.task=NEW.id AND h.node=n.key ORDER BY cursor DESC LIMIT 1);
+END;";
+
+#[test]
+fn indexed_history_trigger_matches_the_previous_trigger_on_random_checkpoints() -> Result<()> {
+    let current = db()?;
+    let previous = db()?;
+    previous.execute_batch("DROP TRIGGER pv_record_graph_indexed;")?;
+    previous.execute_batch(PREVIOUS_GRAPH_TRIGGER)?;
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for task in ["a", "b"] {
+        let mut graph = json!({"revision":0,"events":[],"nodes":{},"activity":{},"drivers":{}});
+        for step in 0..300 {
+            let id = format!("n{}", next(12));
+            match next(6) {
+                0 => {
+                    graph["nodes"][&id] =
+                        json!({"id":id,"kind":"run","title":format!("t{}", next(3))});
+                    graph["activity"][&id] = json!({"status":"queued"});
+                }
+                1 => {
+                    let status = ["running", "done", "failed"][next(3) as usize];
+                    graph["activity"][&id] = json!({ "status": status });
+                }
+                2 => graph["drivers"][&id] = json!(format!("d{}", next(3))),
+                3 => graph["nodes"][&id] = json!({"id":id,"kind":"surface"}),
+                4 => {
+                    let control = ["running", "paused"][next(2) as usize];
+                    graph["control"] = json!(control);
+                }
+                _ => {}
+            }
+            // Re-saving at an unchanged cursor must not record twice.
+            if next(4) != 0 {
+                let cursor = graph["events"].as_array().unwrap().len() + 1;
+                graph["events"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"cursor":cursor,"kind":"step","n":step}));
+                graph["revision"] = json!(graph["revision"].as_u64().unwrap() + next(2));
+            }
+            for db in [&current, &previous] {
+                crate::store::put(db, "graph", task, &graph)?;
+            }
+        }
+    }
+    for table in [
+        "SELECT task,cursor,revision,control,event FROM pv_point ORDER BY task,cursor",
+        "SELECT task,node,first_cursor FROM pv_node ORDER BY task,node",
+        "SELECT task,node,cursor,body FROM pv_node_history ORDER BY task,node,cursor",
+    ] {
+        let read = |db: &Connection| -> Result<Vec<Vec<String>>> {
+            let mut stmt = db.prepare(table)?;
+            let width = stmt.column_count();
+            let rows = stmt
+                .query_map([], |row| {
+                    (0..width)
+                        .map(|i| {
+                            row.get::<_, rusqlite::types::Value>(i)
+                                .map(|v| format!("{v:?}"))
+                        })
+                        .collect()
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        };
+        let (new, old) = (read(&current)?, read(&previous)?);
+        assert!(!old.is_empty(), "{table}");
+        assert_eq!(new, old, "{table}");
+    }
+    Ok(())
+}

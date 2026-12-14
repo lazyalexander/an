@@ -168,6 +168,7 @@ sources = [
   "src/provenance/instruction.rs::tests::instruction_selection_is_task_local_and_rechecks_material_access", # Instruction graph.
   "src/provenance/tests.rs::receipt_replay_and_frozen_graph_position", # Graph/decision transaction.
   "src/provenance/tests.rs::decision_sources_withhold_triggered_event_after_rotation", # Triggered event.
+  "src/provenance/tests.rs::indexed_history_trigger_matches_the_previous_trigger_on_random_checkpoints", # Paired trigger fixtures.
   "src/store/gc.rs::tests::unfinished_send_and_interrupted_sweep_can_both_be_retried", # Model ledger.
 ]
 # Legacy signatures take &Connection via Transaction's Deref. These exact
